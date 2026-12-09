@@ -17,7 +17,7 @@ android {
 
         // DAB decoder (welle.io, C++). The Pi 4 runs 64-bit Android only.
         ndk { abiFilters += "arm64-v8a" }
-        externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_shared" } }
+        externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_static" } }
     }
 
     externalNativeBuild {

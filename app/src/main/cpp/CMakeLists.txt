@@ -41,6 +41,9 @@ add_library(carpidab SHARED
 # Optimise even in debug builds: the decoder is too slow for real time at -O0.
 target_compile_options(carpidab PRIVATE -O2 -w)
 
+# 16 KB page alignment (Android 15+ warns about debuggable apps without it).
+target_link_options(carpidab PRIVATE -Wl,-z,max-page-size=16384)
+
 find_package(Threads REQUIRED)
 target_link_libraries(carpidab Threads::Threads)
 if(ANDROID)
