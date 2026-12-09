@@ -24,6 +24,9 @@ object Scanner {
     private const val SCAN_GAIN = 280          // 28.0 dB fixed gain while measuring levels
     private const val CAND_DB = 8f             // full scan: peak above the noise floor
     private const val SEEK_DB = 10f            // seek: a bit stricter
+    // Real stations on the bench show a pilot level of ~0.04; noise gives ~0.01 with spikes to
+    // ~0.025, enough to flicker the playback "stereo" flag. Station checks use the average.
+    private const val PILOT_STATION = 0.025f
     private const val KEEP_DB = 15f            // keep a peak with no pilot/RDS only if this strong
     private const val SPAN_HZ = 550_000        // channels used each side of the tuner centre
     private const val TAG = RadioEngine.TAG
@@ -319,17 +322,18 @@ object Scanner {
         val settle = if (latencies.isEmpty()) 15 else latencies.sorted()[latencies.size / 2] * 3 / 2 + 3
         if (!waitBlocks(settle)) return null
         rx.resetStation()
-        var stereoSeen = 0
-        var blocks = 0
-        while (blocks < 50 && stereoSeen < 3) {
+        var pilotSum = 0f
+        var checks = 0
+        while (checks < 10) {                     // 10 x 100 ms
             if (!waitBlocks(5)) return null
-            blocks += 5
-            if (rx.stereo) stereoSeen++
+            pilotSum += rx.pilotLevel; checks++
         }
         rx.rdsOnly = false
-        val ok = stereoSeen >= 3 || levelDb >= KEEP_DB
-        Log.i(TAG, "seek check %s: level=%.1f dB stereo=%b -> %s".format(
-            formatMhz(hz), levelDb, stereoSeen >= 3, if (ok) "station" else "skipped"))
+        val pilot = pilotSum / checks
+        val stereo = pilot >= PILOT_STATION
+        val ok = stereo || levelDb >= KEEP_DB
+        Log.i(TAG, "seek check %s: level=%.1f dB pilot=%.3f stereo=%b -> %s".format(
+            formatMhz(hz), levelDb, pilot, stereo, if (ok) "station" else "skipped"))
         return ok
     }
 
@@ -340,19 +344,21 @@ object Scanner {
         val settle = if (latencies.isEmpty()) 15 else latencies.sorted()[latencies.size / 2] * 3 / 2 + 3
         if (!waitBlocks(settle)) return null
         rx.resetStation()
-        var stereoSeen = 0
+        var pilotSum = 0f
         var blocks = 0
         // up to 1.5 s to find a pilot or RDS; if RDS is there, up to 6 s more for the name
         while (true) {
             if (!waitBlocks(5)) return null
             blocks += 5
-            if (rx.stereo) stereoSeen++
+            pilotSum += rx.pilotLevel
             val haveRds = rx.rds.synced || rx.rds.pi >= 0
             if (rx.rds.ps.isNotBlank()) break
             if (blocks >= 75 && !haveRds) break
             if (blocks >= 375) break
         }
-        return Station(hz, level, stereoSeen >= 3, rx.rds.tp, rx.rds.ps.trim())
+        val pilot = pilotSum / (blocks / 5)
+        Log.i(TAG, "probe %s: pilot=%.3f".format(formatMhz(hz), pilot))
+        return Station(hz, level, pilot >= PILOT_STATION, rx.rds.tp, rx.rds.ps.trim())
     }
 
     /** Averaged power spectrum of the raw IQ (fed on the DSP thread). */

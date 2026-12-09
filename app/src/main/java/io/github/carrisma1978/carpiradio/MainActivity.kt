@@ -297,9 +297,13 @@ class MainActivity : Activity() {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(4), dp(16), dp(4))
-            addView(graph, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(170)))
+            // Size the list to the screen (1024x600 here): title, Close button, status bar and
+            // taskbar take ~240 dp, so a fixed 230 dp list pushed the dialog off the bottom.
+            val graphH = dp(150)
+            val listH = (resources.displayMetrics.heightPixels - graphH - dp(250)).coerceIn(dp(100), dp(400))
+            addView(graph, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, graphH))
             addView(ScrollView(this@MainActivity).apply { addView(rows) },
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(230)))
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, listH))
         }
         dlg = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
             .setTitle("Stations (${list.size})  ·  tap to tune")
