@@ -22,19 +22,11 @@ class RdsDecoder(sampleRate: Float) {
     @Volatile var goodBlocks: Long = 0; private set
     @Volatile var badBlocks: Long = 0; private set
     /** Traffic Programme: this station carries traffic announcements. */
-    val tp: Boolean get() = tpRx || simTp
+    val tp: Boolean get() = tpRx
     @Volatile private var tpRx = false
     /** Traffic Announcement in progress (debounced: 2 groups in a row). */
-    val ta: Boolean get() = taRx || simTa
+    val ta: Boolean get() = taRx
     @Volatile private var taRx = false
-
-    // ---- TA simulation (test only: Options > Simulate TA) ----
-    @Volatile var simTp = false; private set
-    @Volatile var simTa = false; private set
-    fun simulate(tp: Boolean, ta: Boolean) {
-        simTp = tp; simTa = ta
-        onChange?.invoke()
-    }
     private var taVotes = 0
 
     /** Called (on the DSP thread) when PS or RT changes. */

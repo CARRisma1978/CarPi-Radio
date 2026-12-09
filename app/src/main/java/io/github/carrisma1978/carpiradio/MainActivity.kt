@@ -316,32 +316,6 @@ class MainActivity : Activity() {
 
     // ---------------------------------------------------------------- options
 
-    private val simSteps = ArrayList<Runnable>()
-
-    /**
-     * TEST ONLY. Fakes a traffic announcement on the current station: TP on now (so TA standby
-     * starts when another app takes the audio), TA on after 10 s for 30 s, then TP off 5 s later.
-     */
-    private fun simulateTa() {
-        if (!presets.taEnabled) {
-            Toast.makeText(this, "Turn TA on first", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val rds = RadioEngine.receiver.rds
-        simSteps.forEach { main.removeCallbacks(it) }
-        simSteps.clear()
-        fun at(ms: Long, msg: String, tp: Boolean, ta: Boolean) {
-            val r = Runnable { Log.i(RadioEngine.TAG, msg); rds.simulate(tp, ta) }
-            simSteps.add(r); main.postDelayed(r, ms)
-        }
-        Log.i(RadioEngine.TAG, "simulated TP on, TA in 10 s")
-        rds.simulate(true, false)
-        at(10_000, "simulated TA on", true, true)
-        at(40_000, "simulated TA off", true, false)
-        at(45_000, "simulated TP off", false, false)
-        Toast.makeText(this, "Test TA starts in 10 s: start Poweramp now", Toast.LENGTH_LONG).show()
-    }
-
     private fun showOptions() {
         val pad = dp(16)
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad / 2, pad, 0) }
@@ -383,9 +357,6 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             addView(button("Export radio.cfg") { exportCfg() })
             addView(button("Import radio.cfg") { pickImport() })
-            // TEST ONLY: remove once TA standby has been tested (stage 2 test 8).
-            // (button() is sized by weight, so it must sit in a horizontal row.)
-            addView(button("Simulate TA (test)") { simulateTa() })
         })
 
         AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
