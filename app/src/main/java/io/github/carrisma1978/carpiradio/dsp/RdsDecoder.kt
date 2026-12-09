@@ -67,6 +67,10 @@ class RdsDecoder(sampleRate: Float) {
     // ---- text buffers ----
     private val psBuf = CharArray(8) { ' ' }
     private var psSeen = 0
+    // Confirmation: a value only counts after it arrives twice in a row, so a
+    // corrupted block that slips past the CRC cannot change the display on its own.
+    private var piCandidate = -1
+    private val psCandidate = IntArray(4) { -1 }
     private val rtBuf = CharArray(64) { ' ' }
     private var rtAb = -1
 
@@ -77,6 +81,7 @@ class RdsDecoder(sampleRate: Float) {
         lastCandIdx = -1; bitsInBlock = 0
         java.util.Arrays.fill(valid, false)
         java.util.Arrays.fill(psBuf, ' '); psSeen = 0
+        piCandidate = -1; java.util.Arrays.fill(psCandidate, -1)
         java.util.Arrays.fill(rtBuf, ' '); rtAb = -1
         java.util.Arrays.fill(recent, false); recentBad = 0
         onChange?.invoke()
@@ -200,7 +205,11 @@ class RdsDecoder(sampleRate: Float) {
     }
 
     private fun decodeGroup() {
-        if (valid[0]) pi = blocks[0]
+        if (valid[0]) {
+            val p = blocks[0]
+            if (p == piCandidate) pi = p
+            piCandidate = p
+        }
         if (!valid[1]) return
         val b = blocks[1]
         val type = (b shr 12) and 0xF
@@ -217,14 +226,18 @@ class RdsDecoder(sampleRate: Float) {
         when (type) {
             0 -> if (valid[3]) {
                 val seg = b and 3
-                psBuf[seg * 2] = rdsChar(d shr 8)
-                psBuf[seg * 2 + 1] = rdsChar(d and 0xFF)
-                psSeen = psSeen or (1 shl seg)
-                if (psSeen == 0xF) {
-                    val s = String(psBuf)
-                    psSeen = 0
-                    if (s != ps) { ps = s; onChange?.invoke() }
+                if (psCandidate[seg] == d) {
+                    psBuf[seg * 2] = rdsChar(d shr 8)
+                    psBuf[seg * 2 + 1] = rdsChar(d and 0xFF)
+                    psSeen = psSeen or (1 shl seg)
+                    // Show the name once all 4 segments have been confirmed;
+                    // after that, confirmed changes (scrolling names) update it.
+                    if (psSeen == 0xF) {
+                        val s = String(psBuf)
+                        if (s != ps) { ps = s; onChange?.invoke() }
+                    }
                 }
+                psCandidate[seg] = d
             }
             2 -> {
                 val seg = b and 0xF
