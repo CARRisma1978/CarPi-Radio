@@ -67,6 +67,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         presets = Presets(this)
+        io.github.carrisma1978.carpiradio.dab.DabNative.logStatus()
         setContentView(buildUi())
         applyTransparency()
 

@@ -47,3 +47,10 @@ GPL-3.0 (DAB support will use code from welle.io, which is GPL).
 - **TA**: when another app takes the audio and the station has TP, the radio mutes but keeps listening (RDS only). A traffic announcement pauses the other app, plays, then hands the audio back.
 - **Options**: background transparency (wallpaper), TA on/off, force mono, export/import `Download/radio.cfg` (plain text).
 - **Back / Exit** = radio off and the SDR driver released. **Home** = keeps playing (toast).
+
+## Third-party code
+
+DAB/DAB+ decoding uses the backend of [welle.io](https://github.com/AlbrechtL/welle.io)
+(GPL-2.0-or-later), copied into `app/src/main/cpp/welle` (commit in `WELLE_COMMIT.txt`),
+with its bundled libraries: faad2 (GPL-2.0-or-later), mpg123 (LGPL-2.1), KISS FFT (BSD)
+and Phil Karn's FEC library (LGPL). Their licence files are kept alongside the code.

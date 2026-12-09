@@ -14,6 +14,17 @@ android {
         // CI builds use 100 + run number so they always install over local builds (versionCode 2).
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toInt()?.plus(100) ?: 2
         versionName = "0.2." + (System.getenv("GITHUB_RUN_NUMBER") ?: "0")
+
+        // DAB decoder (welle.io, C++). The Pi 4 runs 64-bit Android only.
+        ndk { abiFilters += "arm64-v8a" }
+        externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_shared" } }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 
     // A fixed key kept in the repo, so every build can be installed over the
