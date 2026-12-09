@@ -176,7 +176,15 @@ object Scanner {
                             val c2 = f + 250_000 * dir
                             val p2 = measureHop(spec, c2) ?: break@search
                             val k2 = (f - (c2 - SPAN_HZ)) / Presets.STEP
-                            if (p2[k2] - floor >= SEEK_DB) { found = f; break@search }
+                            if (p2[k2] - floor >= SEEK_DB) {
+                                // listen before stopping: noise bursts can pass the level test
+                                val level = minOf(p[k], p2[k2]) - floor
+                                val ok = verifyStation(f, level) ?: break@search
+                                if (ok) { found = f; break@search }
+                                RadioEngine.setGain(SCAN_GAIN)
+                                RadioEngine.spectrumSink = spec::feed
+                                lastShape = null
+                            }
                         }
                     }
                     from += dir * 10 * Presets.STEP
@@ -189,8 +197,9 @@ object Scanner {
             } finally {
                 RadioEngine.spectrumSink = null
                 RadioEngine.setGain(null)
+                RadioEngine.receiver.rdsOnly = false
                 if (RadioEngine.isRunning) RadioEngine.tune(found ?: start)
-                Log.i(TAG, "seek ${if (dir > 0) "up" else "down"} from ${formatMhz(start)}: ${found?.let { formatMhz(it) } ?: "nothing found"}")
+                Log.i(TAG, "seek ${if (dir > 0) "up" else "down"} from ${formatMhz(start)}: ${found?.let { formatMhz(it) } ?: "nothing found"} (latency ${latencyMs()} ms)")
                 end()
                 onDone(found)
             }
@@ -294,6 +303,34 @@ object Scanner {
         var s = 0f
         for (i in a.indices) s += abs(a[i] - b[i])
         return s / a.size
+    }
+
+    /**
+     * Seek check: tunes the FM receiver to [hz] (muted) for up to ~1 s. A station is accepted if a
+     * stereo pilot is heard, or if its level ([levelDb] above the floor) is at least [KEEP_DB].
+     * Returns null if cancelled.
+     */
+    private fun verifyStation(hz: Int, levelDb: Float): Boolean? {
+        val rx = RadioEngine.receiver
+        RadioEngine.spectrumSink = null
+        RadioEngine.setGain(null)
+        rx.rdsOnly = true
+        RadioEngine.tune(hz)
+        val settle = if (latencies.isEmpty()) 15 else latencies.sorted()[latencies.size / 2] * 3 / 2 + 3
+        if (!waitBlocks(settle)) return null
+        rx.resetStation()
+        var stereoSeen = 0
+        var blocks = 0
+        while (blocks < 50 && stereoSeen < 3) {
+            if (!waitBlocks(5)) return null
+            blocks += 5
+            if (rx.stereo) stereoSeen++
+        }
+        rx.rdsOnly = false
+        val ok = stereoSeen >= 3 || levelDb >= KEEP_DB
+        Log.i(TAG, "seek check %s: level=%.1f dB stereo=%b -> %s".format(
+            formatMhz(hz), levelDb, stereoSeen >= 3, if (ok) "station" else "skipped"))
+        return ok
     }
 
     /** Tunes the FM receiver to [hz] (muted, RDS-only) and checks pilot, RDS name and TP flag. */
