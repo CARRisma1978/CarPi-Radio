@@ -22,9 +22,19 @@ class RdsDecoder(sampleRate: Float) {
     @Volatile var goodBlocks: Long = 0; private set
     @Volatile var badBlocks: Long = 0; private set
     /** Traffic Programme: this station carries traffic announcements. */
-    @Volatile var tp: Boolean = false; private set
+    val tp: Boolean get() = tpRx || simTp
+    @Volatile private var tpRx = false
     /** Traffic Announcement in progress (debounced: 2 groups in a row). */
-    @Volatile var ta: Boolean = false; private set
+    val ta: Boolean get() = taRx || simTa
+    @Volatile private var taRx = false
+
+    // ---- TA simulation (test only: Options > Simulate TA) ----
+    @Volatile var simTp = false; private set
+    @Volatile var simTa = false; private set
+    fun simulate(tp: Boolean, ta: Boolean) {
+        simTp = tp; simTa = ta
+        onChange?.invoke()
+    }
     private var taVotes = 0
 
     /** Called (on the DSP thread) when PS or RT changes. */
@@ -76,7 +86,7 @@ class RdsDecoder(sampleRate: Float) {
 
     fun reset() {
         pi = -1; ps = ""; rt = ""; synced = false
-        tp = false; ta = false; taVotes = 0
+        tpRx = false; taRx = false; taVotes = 0
         psi = 0.0; psiFreq = 0.0; amp = 0.01f
         lastCandIdx = -1; bitsInBlock = 0
         java.util.Arrays.fill(valid, false)
@@ -220,12 +230,12 @@ class RdsDecoder(sampleRate: Float) {
         val verB = (b shr 11) and 1
         val d = blocks[3]
         val newTp = (b shr 10) and 1 == 1
-        if (newTp != tp) { tp = newTp; onChange?.invoke() }
+        if (newTp != tpRx) { tpRx = newTp; onChange?.invoke() }
         if (type == 0) {
             val taBit = (b shr 4) and 1 == 1 && newTp
             if (taBit) { if (taVotes < 0) taVotes = 0; taVotes++ } else { if (taVotes > 0) taVotes = 0; taVotes-- }
-            val newTa = if (ta) taVotes > -2 else taVotes >= 2
-            if (newTa != ta) { ta = newTa; onChange?.invoke() }
+            val newTa = if (taRx) taVotes > -2 else taVotes >= 2
+            if (newTa != taRx) { taRx = newTa; onChange?.invoke() }
         }
         when (type) {
             0 -> if (valid[3]) {
@@ -263,7 +273,7 @@ class RdsDecoder(sampleRate: Float) {
     }
 
     private fun clearText() {
-        ps = ""; rt = ""; tp = false; ta = false; taVotes = 0
+        ps = ""; rt = ""; tpRx = false; taRx = false; taVotes = 0
         java.util.Arrays.fill(psBuf, ' '); psSeen = 0
         java.util.Arrays.fill(psCandidate, -1)
         java.util.Arrays.fill(rtBuf, ' '); rtAb = -1
