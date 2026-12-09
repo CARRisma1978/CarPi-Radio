@@ -127,6 +127,7 @@ object RadioEngine {
         Log.i(TAG, "tune ${freqHz / 1e6} MHz")
         frequencyHz = freqHz
         receiver.resetStation()
+        receiver.rdsHoldUntilNs = System.nanoTime() + Scanner.retuneHoldMs() * 1_000_000L
         sendCommand(0x01, freqHz - FmReceiver.OFFSET_HZ)
         notifyListeners()
     }

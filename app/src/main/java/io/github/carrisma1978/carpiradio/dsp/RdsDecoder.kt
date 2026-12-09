@@ -207,7 +207,11 @@ class RdsDecoder(sampleRate: Float) {
     private fun decodeGroup() {
         if (valid[0]) {
             val p = blocks[0]
-            if (p == piCandidate) pi = p
+            if (p == piCandidate && p != pi) {
+                // A different station confirmed: drop the old station's text.
+                if (pi != -1) clearText()
+                pi = p
+            }
             piCandidate = p
         }
         if (!valid[1]) return
@@ -256,6 +260,14 @@ class RdsDecoder(sampleRate: Float) {
                 }
             }
         }
+    }
+
+    private fun clearText() {
+        ps = ""; rt = ""; tp = false; ta = false; taVotes = 0
+        java.util.Arrays.fill(psBuf, ' '); psSeen = 0
+        java.util.Arrays.fill(psCandidate, -1)
+        java.util.Arrays.fill(rtBuf, ' '); rtAb = -1
+        onChange?.invoke()
     }
 
     private fun putRt(pos: Int, vararg chars: Int) {

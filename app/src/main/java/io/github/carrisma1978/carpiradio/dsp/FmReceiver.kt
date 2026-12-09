@@ -72,6 +72,9 @@ class FmReceiver {
     @Volatile var volume = 1.0f
     /** Skip the audio filters (muted / TA standby / scanning): RDS and pilot still decoded. */
     @Volatile var rdsOnly = false
+    /** RDS input is ignored until this time (System.nanoTime), so samples from the
+     *  previous station still buffered in the driver after a retune are not decoded. */
+    @Volatile var rdsHoldUntilNs = 0L
     @Volatile var stereo = false; private set
     @Volatile var pilotLevel = 0f; private set
     @Volatile var signalDb = -99f; private set
@@ -192,7 +195,7 @@ class FmReceiver {
         // 5. RDS
         val nR = rdsFirI.process(r57I, 0, nIf, rdsI, 0)
         rdsFirQ.process(r57Q, 0, nIf, rdsQ, 0)
-        rds.process(rdsI, rdsQ, nR)
+        if (System.nanoTime() >= rdsHoldUntilNs) rds.process(rdsI, rdsQ, nR)
 
         if (rdsOnly) return 0
 

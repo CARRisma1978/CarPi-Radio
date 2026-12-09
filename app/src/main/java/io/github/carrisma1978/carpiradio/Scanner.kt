@@ -239,6 +239,10 @@ object Scanner {
     private val latencies = ArrayList<Int>()   // blocks (20 ms) until the spectrum changed
     private fun latencyMs() = if (latencies.isEmpty()) -1 else latencies.sorted()[latencies.size / 2] * 20
 
+    /** How long to ignore RDS after a retune: learned driver latency + margin, or 1 s until learned. */
+    fun retuneHoldMs(): Long = learnedLatencyMs.let { if (it < 0) 1000L else it + 200L }
+    @Volatile private var learnedLatencyMs = -1   // copy for other threads (latencies is scan-thread only)
+
     /** Waits for [n] more 20 ms blocks. Returns false if cancelled or the radio stopped. */
     private fun waitBlocks(n: Int): Boolean {
         val target = RadioEngine.blockCount + n
@@ -273,7 +277,7 @@ object Scanner {
                 if (!waitBlocks(3)) return null
                 waited += 3
                 val shape = spec.shape()
-                if (shapeDiff(old, shape) > 1.5f) { latencies.add(waited); break }
+                if (shapeDiff(old, shape) > 1.5f) { latencies.add(waited); learnedLatencyMs = latencyMs(); break }
                 if (waited >= 75) break     // 1.5 s: both windows are probably just noise
             }
             if (!waitBlocks(2)) return null
