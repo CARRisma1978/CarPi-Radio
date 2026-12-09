@@ -58,6 +58,12 @@ class Presets(context: Context) {
             "${it.freqHz}|${it.level}|${if (it.stereo) 1 else 0}|${if (it.tp) 1 else 0}|${it.ps.replace("|", " ").replace(";", " ")}"
         }).apply()
 
+    /** DAB services from the last DAB scan. */
+    var dabStations: List<io.github.carrisma1978.carpiradio.dab.DabStation>
+        get() = (prefs.getString("dabStations", "") ?: "").split(";")
+            .mapNotNull { io.github.carrisma1978.carpiradio.dab.DabStation.decode(it) }
+        set(v) = prefs.edit().putString("dabStations", v.joinToString(";") { it.encode() }).apply()
+
     /** Next (dir=+1) or previous (dir=-1) stored preset after [current]; null if none stored. */
     fun neighbour(current: Int, dir: Int): Int? {
         val stored = (0 until COUNT).map { get(it) }.filter { it > 0 }.distinct().sorted()

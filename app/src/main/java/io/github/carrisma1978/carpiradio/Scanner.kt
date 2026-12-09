@@ -2,6 +2,7 @@ package io.github.carrisma1978.carpiradio
 
 import android.util.Log
 import io.github.carrisma1978.carpiradio.dab.DabNative
+import io.github.carrisma1978.carpiradio.dab.DabStation
 import io.github.carrisma1978.carpiradio.dsp.Fft
 import io.github.carrisma1978.carpiradio.dsp.FmReceiver
 import kotlin.math.PI
@@ -156,18 +157,19 @@ object Scanner {
      * decoder and logs what it finds. The FM engine keeps the SDR connection: the
      * raw IQ goes to the decoder through spectrumSink at 2.048 MS/s.
      * @param onProgress called (on the scan thread) with a progress line
-     * @param onDone     called (on the scan thread) with one line per ensemble found, or null if cancelled
+     * @param onDone     called (on the scan thread) with the audio services found, or null if cancelled
      */
-    fun dabScan(onProgress: (String) -> Unit, onDone: (List<String>?) -> Unit) {
+    fun dabScan(onProgress: (String) -> Unit, onDone: (List<DabStation>?) -> Unit) {
         if (busy || !RadioEngine.isRunning || !DabNative.loaded) return
         busy = true; cancelled = false
         thread = Thread({
             val returnTo = RadioEngine.frequencyHz
-            var result: List<String>? = null
+            var result: List<DabStation>? = null
             begin()
             try {
                 val names = DabNative.channelNames().split(" ")
-                val found = ArrayList<String>()
+                val found = ArrayList<DabStation>()
+                var ensembles = 0
                 Log.i(TAG, "dab scan begin: ${names.size} channels")
                 RadioEngine.setSampleRate(DAB_RATE)
                 RadioEngine.setGain(null)
@@ -176,27 +178,35 @@ object Scanner {
                 for ((n, ch) in names.withIndex()) {
                     if (cancelled) break
                     val hz = DabNative.channelFrequency(ch)
-                    onProgress("Channel $ch (${n + 1} of ${names.size}), ${found.size} found…")
+                    onProgress("Channel $ch (${n + 1} of ${names.size}), ${found.size} stations found…")
                     RadioEngine.tuneRaw(hz)
                     Thread.sleep(retuneHoldMs())          // old channel's buffered samples
                     dabSetGain(ch)
                     if (cancelled) break
                     val ts = System.currentTimeMillis()
-                    val parts = DabNative.scanChannel(hz).split(";;", limit = 2)
+                    val parts = DabNative.scanChannel(hz).split(";;", limit = 3)
                     val diag = parts[0]
                     val r = parts.getOrElse(1) { "" }
+                    val ensemble = Regex("ensemble '([^']*)'").find(r)?.groupValues?.get(1) ?: ""
+                    val services = parts.getOrElse(2) { "" }.lines().mapNotNull { line ->
+                        val t = line.split("\t", limit = 2)
+                        if (t.size < 2 || t[1].isBlank()) null
+                        else t[0].toIntOrNull(16)?.let { DabStation(ch, hz, it, t[1], ensemble.ifBlank { ch }) }
+                    }
                     val took = System.currentTimeMillis() - ts
                     if (cancelled) break
                     if (r.isEmpty()) {
                         Log.i(TAG, "dab scan %s %.3f: no ensemble (%d ms) [%s]".format(ch, hz / 1e6, took, diag))
                     } else {
                         Log.i(TAG, "dab scan %s %.3f: %s (%d ms) [%s]".format(ch, hz / 1e6, r, took, diag))
-                        found.add("$ch: $r")
+                        ensembles++
+                        found.addAll(services)
                     }
                 }
                 if (!cancelled) {
                     result = found
-                    Log.i(TAG, "dab scan end: ${found.size} ensembles in ${(System.currentTimeMillis() - t0) / 1000} s")
+                    found.sortBy { it.name.lowercase() }
+                    Log.i(TAG, "dab scan end: $ensembles ensembles, ${found.size} audio services in ${(System.currentTimeMillis() - t0) / 1000} s")
                 } else Log.i(TAG, "dab scan cancelled")
             } catch (e: Exception) {
                 Log.e(TAG, "dab scan failed", e)
@@ -209,6 +219,50 @@ object Scanner {
                 onDone(result)
             }
         }, "CarPiRadio-dabscan").apply { start() }
+    }
+
+    /**
+     * DAB step 3: play [st]. Tunes the channel at 2.048 MS/s, sets the gain, then
+     * hands the read loop over to the DAB decoder (RadioEngine.enterDab).
+     * @param onDone called (on a worker thread) with null on success, else the reason
+     */
+    fun dabPlay(st: DabStation, onDone: (String?) -> Unit) {
+        if (busy || !RadioEngine.isRunning || !DabNative.loaded) return
+        busy = true; cancelled = false
+        thread = Thread({
+            var err: String? = "cancelled"
+            try {
+                Log.i(TAG, "dab play ${st.name} (${st.channel} ${Integer.toHexString(st.sid)})")
+                RadioEngine.leaveDab()
+                RadioEngine.setSampleRate(DAB_RATE)
+                RadioEngine.spectrumSink = { raw, len -> DabNative.push(raw, len) }
+                RadioEngine.tuneRaw(st.freqHz)
+                Thread.sleep(retuneHoldMs())
+                dabSetGain(st.channel)
+                RadioEngine.spectrumSink = null
+                if (!cancelled) {
+                    RadioEngine.enterDab(st)
+                    val t0 = System.currentTimeMillis()
+                    err = DabNative.play(st.freqHz, st.sid).ifEmpty { null }
+                    Log.i(TAG, "dab play ${st.name}: ${err ?: "started"} (${System.currentTimeMillis() - t0} ms)")
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "dab play failed", e)
+                err = e.message ?: "error"
+            } finally {
+                RadioEngine.spectrumSink = null
+                busy = false
+                if (err != null) {
+                    if (RadioEngine.dabStation != null) RadioEngine.leaveDab()
+                    else if (RadioEngine.isRunning) {         // failed before the hand-over
+                        RadioEngine.setSampleRate(FmReceiver.IN_RATE)
+                        RadioEngine.setGain(null)
+                        RadioEngine.tune(RadioEngine.frequencyHz)
+                    }
+                }
+                onDone(err)
+            }
+        }, "CarPiRadio-dabplay").apply { start() }
     }
 
     /**
@@ -315,6 +369,7 @@ object Scanner {
 
     private fun begin() {
         Log.i(TAG, "scanner begin (busy)")
+        RadioEngine.leaveDab()
         wasMuted = RadioEngine.muted
         RadioEngine.scanning = true
         RadioEngine.setMuted(true)

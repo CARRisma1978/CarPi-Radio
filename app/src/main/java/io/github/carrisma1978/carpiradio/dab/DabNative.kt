@@ -22,10 +22,19 @@ object DabNative {
     /** Raw rtl_tcp IQ bytes (2.048 MS/s) for the decoder. */
     external fun push(data: ByteArray, len: Int)
     /** Checks the channel the tuner is on now (blocking, up to ~20 s).
-     *  Returns "<input diagnostics>;;<result>", result "" = no DAB signal. */
+     *  Returns "<input diagnostics>;;<result>;;<audio services, "SID<TAB>name" per line>",
+     *  result "" = no ensemble. */
     external fun scanChannel(freqHz: Int): String
     /** Discards buffered IQ, collects [ms] ms and returns {rms, clipped fraction}. */
     external fun measure(ms: Int): FloatArray
+    /** Starts playing service [sid] on the channel the tuner is on now (blocking, up to ~15 s).
+     *  Returns "" on success, otherwise the reason. Feed IQ with push() meanwhile. */
+    external fun play(freqHz: Int, sid: Int): String
+    external fun stopPlay()
+    /** Up to out.size samples of 48 kHz interleaved stereo, scaled by [volume]; 0 = none yet. */
+    external fun readAudio(out: ShortArray, volume: Float): Int
+    /** "<mode> <rate> Hz|frame f aac a rs r|snr s|<dynamic label>" */
+    external fun playStatus(): String
     /** Makes a running scanChannel return early. */
     external fun cancel()
 

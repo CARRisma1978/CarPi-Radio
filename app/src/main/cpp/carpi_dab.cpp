@@ -218,6 +218,133 @@ JNI(jfloatArray, measure)(JNIEnv* env, jobject, jint ms) {
     return a;
 }
 
+// ---- Playback ------------------------------------------------------------------
+// One programme at a time. Audio arrives as interleaved stereo int16 at 48, 32 or
+// 24 kHz and is converted to 48 kHz stereo (what the FM AudioTrack plays).
+class Player : public ProgrammeHandlerInterface {
+public:
+    RingBuffer<int16_t> pcm{1u << 18};      // 2.7 s of 48 kHz stereo
+    std::atomic<bool> primed{false};
+    std::atomic<int> rate{0}, frameErrors{0}, aacErrors{0}, rsErrors{0};
+    std::mutex textLock;
+    std::string dls, mode;
+
+    void clear() {
+        pcm.FlushRingBuffer(); primed = false; rate = 0; frameErrors = 0; aacErrors = 0; rsErrors = 0;
+        std::lock_guard<std::mutex> l(textLock); dls.clear(); mode.clear();
+        pos = 0; lastL = lastR = 0;
+    }
+
+    void onNewAudio(std::vector<int16_t>&& a, int sr, const std::string& m) override {
+        if (rate != sr) { rate = sr; std::lock_guard<std::mutex> l(textLock); mode = m; }
+        if (sr == 48000 || sr <= 0) { pcm.putDataIntoBuffer(a.data(), (int32_t)a.size()); return; }
+        // Linear interpolation to 48 kHz.
+        size_t frames = a.size() / 2;
+        double step = sr / 48000.0;
+        std::vector<int16_t> out;
+        out.reserve((size_t)(frames / step + 2) * 2);
+        while (pos < frames) {
+            size_t i = (size_t)pos;
+            double f = pos - i;
+            int16_t l0 = i == 0 ? lastL : a[2 * (i - 1)], r0 = i == 0 ? lastR : a[2 * (i - 1) + 1];
+            int16_t l1 = a[2 * i], r1 = a[2 * i + 1];
+            out.push_back((int16_t)(l0 + (l1 - l0) * f));
+            out.push_back((int16_t)(r0 + (r1 - r0) * f));
+            pos += step;
+        }
+        pos -= frames;
+        if (frames) { lastL = a[2 * (frames - 1)]; lastR = a[2 * (frames - 1) + 1]; }
+        pcm.putDataIntoBuffer(out.data(), (int32_t)out.size());
+    }
+    void onFrameErrors(int e) override { frameErrors = e; }
+    void onRsErrors(bool, int n) override { rsErrors = n; }
+    void onAacErrors(int e) override { aacErrors = e; }
+    void onNewDynamicLabel(const std::string& l) override {
+        std::lock_guard<std::mutex> g(textLock); dls = trim(l);
+    }
+    void onMOT(const mot_file_t&) override {}
+    void onPADLengthError(size_t, size_t) override {}
+
+private:
+    double pos = 0;
+    int16_t lastL = 0, lastR = 0;
+};
+
+static Player g_player;
+static std::unique_ptr<RadioReceiver> g_rx;
+static std::mutex g_playLock;
+
+void stopPlayCore() {
+    std::lock_guard<std::mutex> lock(g_playLock);
+    if (g_rx) { g_rx->stop(); g_rx.reset(); }
+    g_player.clear();
+}
+
+// Tuner already on the channel (Kotlin). Starts the receiver, waits for the
+// service and starts its audio. Returns "" on success, else the reason.
+std::string playCore(int freqHz, uint32_t sid) {
+    stopPlayCore();
+    std::lock_guard<std::mutex> lock(g_playLock);
+    g_cancel = false;
+    g_ctl.clear();
+    g_input.setFrequency(freqHz);
+    g_input.reset();
+    g_rx = std::make_unique<RadioReceiver>(g_ctl, g_input, RadioReceiverOptions());
+    g_rx->restart(false);
+    Service found(0);
+    bool ok = waitFor([&] {
+        for (const auto& s : g_rx->getServiceList())
+            if (s.serviceId == sid && g_rx->serviceHasAudioComponent(s)) { found = s; return true; }
+        return false;
+    }, 15000);
+    if (!ok) {
+        char why[120];
+        std::snprintf(why, sizeof why, "service %s not found (sync %d, fib %d/%d)", hex(sid).c_str(),
+                      g_ctl.signal.load(), g_ctl.fibOk.load(), g_ctl.fibBad.load());
+        g_rx->stop(); g_rx.reset();
+        return why;
+    }
+    if (!g_rx->playSingleProgramme(g_player, "", found)) {
+        g_rx->stop(); g_rx.reset();
+        return "no audio subchannel";
+    }
+    return "";
+}
+
+JNI(jstring, play)(JNIEnv* env, jobject, jint freqHz, jint sid) {
+    return env->NewStringUTF(playCore(freqHz, (uint32_t)sid).c_str());
+}
+
+JNI(void, stopPlay)(JNIEnv*, jobject) { stopPlayCore(); }
+
+// Copies up to out.length samples of 48 kHz stereo audio, scaled by volume.
+// Waits until 300 ms are buffered before the first samples (and after an underrun).
+JNI(jint, readAudio)(JNIEnv* env, jobject, jshortArray out, jfloat volume) {
+    int avail = g_player.pcm.GetRingBufferReadAvailable();
+    if (!g_player.primed) {
+        if (avail < 48000 * 2 * 3 / 10) return 0;
+        g_player.primed = true;
+    }
+    if (avail == 0) { g_player.primed = false; return 0; }
+    int n = std::min<int>(avail, env->GetArrayLength(out)) & ~1;
+    std::vector<int16_t> tmp(n);
+    n = g_player.pcm.getDataFromBuffer(tmp.data(), n) & ~1;
+    if (volume < 0.999f) for (auto& v : tmp) v = (int16_t)(v * volume);
+    env->SetShortArrayRegion(out, 0, n, tmp.data());
+    return n;
+}
+
+// "DAB+ 48000 Hz | errors frame 0 aac 0 rs 0 | snr 7.1 | <dynamic label>"
+JNI(jstring, playStatus)(JNIEnv* env, jobject) {
+    std::string mode, dls;
+    { std::lock_guard<std::mutex> l(g_player.textLock); mode = g_player.mode; dls = g_player.dls; }
+    char buf[200];
+    std::snprintf(buf, sizeof buf, "%s %d Hz|frame %d aac %d rs %d|snr %.1f|", mode.c_str(),
+                  g_player.rate.load(), g_player.frameErrors.load(), g_player.aacErrors.load(),
+                  g_player.rsErrors.load(), g_ctl.snr.load());
+    return env->NewStringUTF((std::string(buf) + dls).c_str());
+}
+
 // Check the channel the tuner is on now (Kotlin has tuned it and waited for the
 // old samples to clear). Returns "" when there is no DAB signal, otherwise one line:
 // "ensemble 'NAME' EId C1CE snr 9.1 fib 120/3 services 25: 'BBC Radio 1' C221; ..."
@@ -253,10 +380,14 @@ std::string scanChannelCore(int freqHz) {
                           trim(rx.getEnsembleLabel().utf8_label()).c_str(), hex(rx.getEnsembleId()).c_str(),
                           g_ctl.snr.load(), g_ctl.fibOk.load(), g_ctl.fibBad.load(), services.size());
             result = head;
+            std::string list;   // audio services, one "SId<TAB>label" per line
             for (size_t i = 0; i < services.size(); i++) {
                 const auto& s = services[i];
                 result += (i ? "; '" : " '") + trim(s.serviceLabel.utf8_label()) + "' " + hex(s.serviceId);
+                if (s.serviceId <= 0xFFFF && rx.serviceHasAudioComponent(s))
+                    list += hex(s.serviceId) + "\t" + trim(s.serviceLabel.utf8_label()) + "\n";
             }
+            result += ";;" + list;
         }
         rx.stop();
     }

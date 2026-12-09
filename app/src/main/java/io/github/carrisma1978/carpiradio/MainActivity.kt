@@ -19,6 +19,8 @@ import android.os.Looper
 import android.provider.MediaStore
 import android.text.TextUtils
 import android.util.Log
+import io.github.carrisma1978.carpiradio.dab.DabNative
+import io.github.carrisma1978.carpiradio.dab.DabStation
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -197,19 +199,68 @@ class MainActivity : Activity() {
 
     // ---------------------------------------------------------------- scan + station list
 
-    /** DAB step 2 test: scan Band III, show progress, results go to the log. */
+    // ---------------------------------------------------------------- DAB (stage 3)
+
+    /** DAB list: tap a station to play it; Scan DAB; FM goes back to the FM station. */
+    private fun showDab() {
+        if (!DabNative.loaded) { Toast.makeText(this, "DAB library not loaded", Toast.LENGTH_LONG).show(); return }
+        val list = presets.dabStations
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), dp(8)) }
+        var dlg: AlertDialog? = null
+        if (list.isEmpty()) {
+            box.addView(TextView(this).apply {
+                text = "No DAB stations yet. Tap Scan DAB (takes about 4 minutes)."
+                setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            })
+        }
+        val playing = RadioEngine.dabStation
+        for (st in list) {
+            box.addView(Button(this).apply {
+                isAllCaps = false
+                text = "${st.name}   ·   ${st.ensemble} (${st.channel})"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+                gravity = android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
+                if (playing != null && playing.sid == st.sid && playing.channel == st.channel) setTextColor(AMBER)
+                setOnClickListener { dlg?.dismiss(); playDab(st) }
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)))
+        }
+        val scroll = ScrollView(this).apply { addView(box) }
+        dlg = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("DAB stations (${list.size})")
+            .setView(scroll)
+            .setNegativeButton("Scan DAB") { _, _ -> startDabScan() }
+            .setNeutralButton("FM") { _, _ ->
+                if (RadioEngine.dabStation != null && !Scanner.busy) { RadioEngine.leaveDab(); refresh() }
+            }
+            .setPositiveButton("Close", null)
+            .create()
+        dlg.show()
+        dlg.window?.setLayout((resources.displayMetrics.widthPixels * 0.9).toInt(),
+            (resources.displayMetrics.heightPixels * 0.9).toInt())
+    }
+
+    private fun playDab(st: DabStation) {
+        if (!needRadio()) return
+        busyText = "Tuning DAB: ${st.name}…"
+        refresh()
+        Scanner.dabPlay(st) { err ->
+            main.post {
+                busyText = ""
+                if (err != null) Toast.makeText(this, "DAB: ${st.name} failed: $err", Toast.LENGTH_LONG).show()
+                refresh()
+            }
+        }
+    }
+
+    /** Scan Band III, save the audio services, then show the DAB list. */
     private fun startDabScan() {
         if (!needRadio()) return
-        if (!io.github.carrisma1978.carpiradio.dab.DabNative.loaded) {
-            Toast.makeText(this, "DAB library not loaded", Toast.LENGTH_LONG).show(); return
-        }
-        if (Scanner.busy) { Toast.makeText(this, "Busy: seek/scan still running", Toast.LENGTH_SHORT).show(); return }
         val text = TextView(this).apply {
             setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
             setPadding(dp(16), dp(8), dp(16), dp(8)); this.text = "Starting…"
         }
         val dlg = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-            .setTitle("DAB scan (test)")
+            .setTitle("DAB scan")
             .setView(text)
             .setNegativeButton("Cancel") { _, _ -> Scanner.cancel() }
             .setCancelable(false)
@@ -220,8 +271,13 @@ class MainActivity : Activity() {
             onDone = { list ->
                 main.post {
                     dlg.dismiss()
-                    val msg = if (list == null) "DAB scan cancelled" else "DAB scan: ${list.size} ensembles found (details in the log)"
-                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    if (list == null) Toast.makeText(this, "DAB scan cancelled", Toast.LENGTH_SHORT).show()
+                    else {
+                        presets.dabStations = list
+                        Toast.makeText(this, "DAB scan: ${list.size} stations found", Toast.LENGTH_LONG).show()
+                        showDab()
+                    }
+                    refresh()
                 }
             })
     }
@@ -389,12 +445,6 @@ class MainActivity : Activity() {
             addView(button("Import radio.cfg") { pickImport() })
         })
 
-        // DAB step 2 (TEST ONLY): logs the ensembles and services found.
-        box.addView(LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(button("DAB scan (test)") { startDabScan() })
-        })
-
         AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
             .setTitle("Options")
             .setView(box)
@@ -549,6 +599,7 @@ class MainActivity : Activity() {
             playButton,
             button("Scan") { startScan() },
             button("List") { showStationList() },
+            button("DAB") { showDab() },
             button("Options") { showOptions() },
             button("Exit") { exitRadio() },
         ))
@@ -561,9 +612,18 @@ class MainActivity : Activity() {
     private fun refresh() {
         if (!::freqView.isInitialized) return
         val rx = RadioEngine.receiver
-        freqView.text = formatMhz(currentFreq()) + " MHz"
-        psView.text = rx.rds.ps.trim().ifEmpty { " " }
-        rtView.text = rx.rds.rt.ifEmpty { " " }
+        val dab = RadioEngine.dabStation
+        // DAB status: "<mode> <rate> Hz|frame f aac a rs r|snr s|<dynamic label>"
+        val ds = if (dab != null) DabNative.playStatus().split("|", limit = 4) else emptyList()
+        if (dab != null) {
+            freqView.text = dab.name
+            psView.text = "DAB  ·  ${dab.ensemble}  ·  ${dab.channel}"
+            rtView.text = ds.getOrElse(3) { "" }.ifEmpty { " " }
+        } else {
+            freqView.text = formatMhz(currentFreq()) + " MHz"
+            psView.text = rx.rds.ps.trim().ifEmpty { " " }
+            rtView.text = rx.rds.rt.ifEmpty { " " }
+        }
         val st = RadioEngine.state
         statusView.text = when {
             busyText.isNotEmpty() && Scanner.busy -> busyText
@@ -571,6 +631,10 @@ class MainActivity : Activity() {
             st == RadioEngine.State.ERROR -> "Error: ${RadioEngine.error}"
             st == RadioEngine.State.STOPPED -> "Stopped"
             st == RadioEngine.State.CONNECTING -> "Connecting to SDR driver…"
+            dab != null -> String.format("DAB  ·  %s  ·  %s  ·  %s  ·  CPU %.0f%%",
+                if (st == RadioEngine.State.PAUSED) "Paused" else "Playing",
+                ds.getOrElse(0) { "" }.ifBlank { "starting…" }, ds.getOrElse(1) { "" },
+                RadioEngine.cpuLoad * 100)
             else -> {
                 val what = when {
                     RadioEngine.taActive -> "TRAFFIC ANNOUNCEMENT"

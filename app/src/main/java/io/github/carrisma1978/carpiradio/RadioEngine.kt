@@ -5,6 +5,8 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.Looper
 import android.util.Log
+import io.github.carrisma1978.carpiradio.dab.DabNative
+import io.github.carrisma1978.carpiradio.dab.DabStation
 import io.github.carrisma1978.carpiradio.dsp.FmReceiver
 import java.io.DataInputStream
 import java.io.OutputStream
@@ -52,6 +54,12 @@ object RadioEngine {
     @Volatile var scanning = false
     /** When set, raw IQ blocks go here instead of the FM receiver (wideband scan). */
     @Volatile var spectrumSink: ((ByteArray, Int) -> Unit)? = null
+    /** DAB station playing (or starting), null in FM mode. */
+    @Volatile var dabStation: DabStation? = null; private set
+    /** DAB mode: the read loop feeds IQ to the DAB decoder and plays its audio. */
+    @Volatile private var dabPlaying = false
+    private val dabPcm = ShortArray(9600)          // 100 ms of 48 kHz stereo
+
     /** Counts 20 ms IQ blocks received - used to wait for fresh samples after retuning. */
     @Volatile var blockCount = 0L; private set
 
@@ -86,6 +94,10 @@ object RadioEngine {
 
     fun stop() {
         running = false
+        if (dabPlaying || dabStation != null) {
+            dabPlaying = false; dabStation = null
+            DabNative.stopPlay()
+        }
         spectrumSink = null
         standby = false; taActive = false; muted = false; scanning = false
         receiver.rdsOnly = false
@@ -130,7 +142,30 @@ object RadioEngine {
         receiver.volume = if (d) 0.3f else 1.0f
     }
 
+    /** Called by Scanner.dabPlay once tuner and gain are set: the loop starts feeding the decoder. */
+    fun enterDab(st: DabStation) {
+        receiver.resetStation()
+        dabStation = st
+        dabPlaying = true
+        audioHoldUntilNs = 0
+        notifyListeners()
+    }
+
+    /** Back to FM (any FM tuning, scan or seek calls this): stops the DAB decoder,
+     *  restores the FM sample rate and auto gain, retunes the FM station. */
+    fun leaveDab() {
+        if (!dabPlaying && dabStation == null) return
+        Log.i(TAG, "leave DAB ${dabStation?.name}")
+        dabPlaying = false
+        dabStation = null
+        DabNative.stopPlay()
+        setSampleRate(FmReceiver.IN_RATE)
+        setGain(null)
+        tune(frequencyHz)
+    }
+
     fun tune(freqHz: Int) {
+        if (dabPlaying || dabStation != null) leaveDab()
         Log.i(TAG, "tune ${freqHz / 1e6} MHz")
         frequencyHz = freqHz
         receiver.resetStation()
@@ -142,6 +177,7 @@ object RadioEngine {
     }
 
     fun mode(): String = when {
+        dabStation != null -> "dab"
         scanning -> "scan"
         taActive -> "ta"
         standby -> "standby"
@@ -254,22 +290,31 @@ object RadioEngine {
                 input.readFully(raw)
                 val t0 = System.nanoTime()
                 val sink = spectrumSink
-                val n = if (sink != null) { sink(raw, chunk); 0 } else receiver.process(raw, chunk, pcm)
+                val dab = dabPlaying
+                val n = when {
+                    dab -> { DabNative.push(raw, chunk); DabNative.readAudio(dabPcm, receiver.volume) }
+                    sink != null -> { sink(raw, chunk); 0 }
+                    else -> receiver.process(raw, chunk, pcm)
+                }
                 busyNs += System.nanoTime() - t0
                 blocks++
                 blockCount++
 
-                if (paused || muted || n == 0 || System.nanoTime() < audioHoldUntilNs) {
+                // DAB audio arrives in bursts: a block without audio is normal there.
+                if (paused || muted || (n == 0 && !dab) || System.nanoTime() < audioHoldUntilNs) {
                     if (!trackPaused) { track.pause(); track.flush(); trackPaused = true }
-                } else {
+                } else if (n > 0) {
                     if (trackPaused) { track.play(); trackPaused = false }
-                    track.write(pcm, 0, n)
+                    track.write(if (dab) dabPcm else pcm, 0, n)
                 }
 
                 val now = System.currentTimeMillis()
                 if (now - lastLog >= 5000) {
                     cpuLoad = busyNs / 1e9f / (blocks * 0.02f)
-                    Log.i(TAG, String.format(
+                    val ds = dabStation
+                    if (ds != null) Log.i(TAG, "dab %s %s %s: %s mode=%s".format(
+                        ds.channel, Integer.toHexString(ds.sid), ds.name, DabNative.playStatus(), mode()))
+                    else Log.i(TAG, String.format(
                         "f=%.2f MHz sig=%.1f dB pilot=%.3f stereo=%b rds sync=%b good=%d bad=%d pi=%04X ps='%s' tp=%b ta=%b mode=%s cpu=%.0f%%",
                         frequencyHz / 1e6, receiver.signalDb, receiver.pilotLevel, receiver.stereo,
                         receiver.rds.synced, receiver.rds.goodBlocks, receiver.rds.badBlocks,
