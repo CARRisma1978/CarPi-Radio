@@ -18,3 +18,7 @@ captures/
 *.jks
 *.keystore
 !app/carpi-debug.keystore
+
+# Local notes, datasheets and logs (not kept on GitHub)
+docs/
+radio_log.txt
