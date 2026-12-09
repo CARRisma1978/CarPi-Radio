@@ -33,6 +33,11 @@ object Scanner {
     private const val SPAN_HZ = 550_000        // channels used each side of the tuner centre
     private const val TAG = RadioEngine.TAG
     private const val DAB_RATE = 2_048_000     // DAB needs exactly 2.048 MS/s
+    /** R820T gain steps in tenths of a dB (what rtl_tcp accepts). */
+    private val R820T_GAINS = intArrayOf(0, 9, 14, 27, 37, 77, 87, 125, 144, 157, 166, 197, 207, 229,
+        254, 280, 297, 328, 338, 364, 372, 386, 402, 421, 434, 439, 445, 480, 496)
+    /** DAB gain control: start index (28.0 dB), remembered between channels. */
+    @Volatile private var dabGainIdx = 15
 
     fun channelFreq(i: Int) = Presets.FM_MIN + i * Presets.STEP
     fun channelOf(hz: Int) = (hz - Presets.FM_MIN + Presets.STEP / 2) / Presets.STEP
@@ -174,6 +179,8 @@ object Scanner {
                     onProgress("Channel $ch (${n + 1} of ${names.size}), ${found.size} found…")
                     RadioEngine.tuneRaw(hz)
                     Thread.sleep(retuneHoldMs())          // old channel's buffered samples
+                    dabSetGain(ch)
+                    if (cancelled) break
                     val ts = System.currentTimeMillis()
                     val parts = DabNative.scanChannel(hz).split(";;", limit = 2)
                     val diag = parts[0]
@@ -202,6 +209,36 @@ object Scanner {
                 onDone(result)
             }
         }, "CarPiRadio-dabscan").apply { start() }
+    }
+
+    /**
+     * DAB gain control (the tuner's own auto gain overloads the ADC on DAB:
+     * build 18 measured 20-74% clipped samples). Steps the manual gain down until
+     * almost nothing clips, or up while the level is very low, but never back up
+     * after stepping down. welle.io does the same with its software AGC.
+     */
+    private fun dabSetGain(ch: String) {
+        var idx = dabGainIdx
+        var wentDown = false
+        val start = idx
+        var rms = 0f; var clip = 0f
+        var settled = false
+        for (step in 0 until 8) {
+            if (cancelled) return
+            RadioEngine.setGain(R820T_GAINS[idx])
+            Thread.sleep(retuneHoldMs())
+            val m = DabNative.measure(150)
+            rms = m[0]; clip = m[1]
+            if (clip > 0.002f && idx > 0) {
+                idx = maxOf(0, idx - if (clip > 0.05f) 4 else 1); wentDown = true
+            } else if (rms < 0.08f && !wentDown && idx < R820T_GAINS.size - 1) {
+                idx = minOf(R820T_GAINS.size - 1, idx + 2)
+            } else { settled = true; break }
+        }
+        dabGainIdx = idx
+        if (!settled) { RadioEngine.setGain(R820T_GAINS[idx]); Thread.sleep(retuneHoldMs()) }
+        Log.i(TAG, "dab gain %s: %.1f -> %.1f dB, rms %.3f clip %.2f%%".format(
+            ch, R820T_GAINS[start] / 10f, R820T_GAINS[idx] / 10f, rms, clip * 100))
     }
 
     // ------------------------------------------------------------------ seek

@@ -24,6 +24,8 @@ object DabNative {
     /** Checks the channel the tuner is on now (blocking, up to ~20 s).
      *  Returns "<input diagnostics>;;<result>", result "" = no DAB signal. */
     external fun scanChannel(freqHz: Int): String
+    /** Discards buffered IQ, collects [ms] ms and returns {rms, clipped fraction}. */
+    external fun measure(ms: Int): FloatArray
     /** Makes a running scanChannel return early. */
     external fun cancel()
 

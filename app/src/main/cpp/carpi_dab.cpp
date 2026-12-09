@@ -15,6 +15,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "channels.h"
@@ -190,6 +191,27 @@ JNI(void, push)(JNIEnv* env, jobject, jbyteArray data, jint len) {
 }
 
 JNI(void, cancel)(JNIEnv*, jobject) { g_cancel = true; }
+
+// Level check for the gain control: discards what is buffered, collects for ms
+// milliseconds and returns {rms, clipped fraction}. Nothing goes to a decoder.
+std::pair<float, float> measureCore(int ms) {
+    g_input.reset();
+    g_input.clearStats();
+    std::this_thread::sleep_for(milliseconds(ms));
+    double n = std::max<double>(1.0, (double)g_input.totalSamples.load());
+    float rms = (float)std::sqrt(g_input.sumSq.load() / n);
+    float clip = (float)(g_input.clipped.load() / n);
+    g_input.reset();
+    return {rms, clip};
+}
+
+JNI(jfloatArray, measure)(JNIEnv* env, jobject, jint ms) {
+    auto r = measureCore(ms);
+    jfloat v[2] = {r.first, r.second};
+    jfloatArray a = env->NewFloatArray(2);
+    env->SetFloatArrayRegion(a, 0, 2, v);
+    return a;
+}
 
 // Check the channel the tuner is on now (Kotlin has tuned it and waited for the
 // old samples to clear). Returns "" when there is no DAB signal, otherwise one line:
