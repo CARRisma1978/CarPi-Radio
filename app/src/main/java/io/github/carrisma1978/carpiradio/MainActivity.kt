@@ -254,7 +254,7 @@ class MainActivity : Activity() {
             AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
                 .setTitle("Found ${list.size} stations")
                 .setMessage("Replace your presets with the ${best.size} strongest stations found?\n\n" +
-                    "No = keep your presets (the station list is still saved).")
+                    "Keep = keep your presets (the station list is still saved).")
                 .setPositiveButton("Replace") { _, _ -> fill(); showStationList() }
                 .setNegativeButton("Keep") { _, _ -> showStationList() }
                 .show()

@@ -18,6 +18,7 @@ import java.util.concurrent.Executors
  */
 object RadioEngine {
     const val TAG = "CarPiRadio"
+    private const val START_SILENCE_MS = 1000L
     const val HOST = "127.0.0.1"
     const val PORT = 1234
 
@@ -40,6 +41,9 @@ object RadioEngine {
     @Volatile private var duck = false
     /** Silences the audio without pausing (scan, TA standby). */
     @Volatile var muted = false; private set
+    /** Audio stays silent until this time (System.nanoTime): hides the burst of noise
+     *  while the tuner settles at start-up and the old station's buffered samples after a retune. */
+    @Volatile private var audioHoldUntilNs = 0L
     /** Set by RadioService: muted and waiting for a traffic announcement. */
     @Volatile var standby = false
     /** Set by RadioService: a traffic announcement is playing over another app. */
@@ -127,7 +131,9 @@ object RadioEngine {
         Log.i(TAG, "tune ${freqHz / 1e6} MHz")
         frequencyHz = freqHz
         receiver.resetStation()
-        receiver.rdsHoldUntilNs = System.nanoTime() + Scanner.retuneHoldMs() * 1_000_000L
+        val hold = System.nanoTime() + Scanner.retuneHoldMs() * 1_000_000L
+        receiver.rdsHoldUntilNs = hold
+        if (!scanning) audioHoldUntilNs = hold
         sendCommand(0x01, freqHz - FmReceiver.OFFSET_HZ)
         notifyListeners()
     }
@@ -228,6 +234,7 @@ object RadioEngine {
             track.play()
 
             receiver.resetStation()
+            audioHoldUntilNs = System.nanoTime() + START_SILENCE_MS * 1_000_000L
             state = if (paused) State.PAUSED else State.PLAYING
             notifyListeners()
 
@@ -249,7 +256,7 @@ object RadioEngine {
                 blocks++
                 blockCount++
 
-                if (paused || muted || n == 0) {
+                if (paused || muted || n == 0 || System.nanoTime() < audioHoldUntilNs) {
                     if (!trackPaused) { track.pause(); track.flush(); trackPaused = true }
                 } else {
                     if (trackPaused) { track.play(); trackPaused = false }
