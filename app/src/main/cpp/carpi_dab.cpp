@@ -59,6 +59,8 @@ public:
         clipped += clip;
         totalSamples += len / 2;
         sumSq = sumSq + sq; sumI = sumI + si; sumQ = sumQ + sq_;
+        int32_t room = buf.GetRingBufferWriteAvailable();
+        if (len > room) dropped += len - room;     // decoder too slow: IQ lost
         buf.putDataIntoBuffer(data, len);
     }
 
@@ -76,6 +78,7 @@ public:
         return out;
     }
     std::atomic<int64_t> totalSamples{0};
+    std::atomic<int64_t> dropped{0};
 
     void setFrequency(int f) override { freq = f; }
     int getFrequency() const override { return freq; }
@@ -226,18 +229,24 @@ public:
     RingBuffer<int16_t> pcm{1u << 18};      // 2.7 s of 48 kHz stereo
     std::atomic<bool> primed{false};
     std::atomic<int> rate{0}, frameErrors{0}, aacErrors{0}, rsErrors{0};
+    std::atomic<int64_t> produced{0};     // 48 kHz stereo samples decoded
+    std::atomic<int> underruns{0};
     std::mutex textLock;
     std::string dls, mode;
 
     void clear() {
-        pcm.FlushRingBuffer(); primed = false; rate = 0; frameErrors = 0; aacErrors = 0; rsErrors = 0;
+        pcm.FlushRingBuffer(); primed = false; produced = 0; underruns = 0; rate = 0; frameErrors = 0; aacErrors = 0; rsErrors = 0;
         std::lock_guard<std::mutex> l(textLock); dls.clear(); mode.clear();
         pos = 0; lastL = lastR = 0;
     }
 
     void onNewAudio(std::vector<int16_t>&& a, int sr, const std::string& m) override {
         if (rate != sr) { rate = sr; std::lock_guard<std::mutex> l(textLock); mode = m; }
-        if (sr == 48000 || sr <= 0) { pcm.putDataIntoBuffer(a.data(), (int32_t)a.size()); return; }
+        if (sr == 48000 || sr <= 0) {
+            produced += a.size();
+            pcm.putDataIntoBuffer(a.data(), (int32_t)a.size());
+            return;
+        }
         // Linear interpolation to 48 kHz.
         size_t frames = a.size() / 2;
         double step = sr / 48000.0;
@@ -254,6 +263,7 @@ public:
         }
         pos -= frames;
         if (frames) { lastL = a[2 * (frames - 1)]; lastR = a[2 * (frames - 1) + 1]; }
+        produced += out.size();
         pcm.putDataIntoBuffer(out.data(), (int32_t)out.size());
     }
     void onFrameErrors(int e) override { frameErrors = e; }
@@ -289,6 +299,7 @@ std::string playCore(int freqHz, uint32_t sid) {
     g_ctl.clear();
     g_input.setFrequency(freqHz);
     g_input.reset();
+    g_input.dropped = 0;
     g_rx = std::make_unique<RadioReceiver>(g_ctl, g_input, RadioReceiverOptions());
     g_rx->restart(false);
     Service found(0);
@@ -325,7 +336,7 @@ JNI(jint, readAudio)(JNIEnv* env, jobject, jshortArray out, jfloat volume) {
         if (avail < 48000 * 2 * 3 / 10) return 0;
         g_player.primed = true;
     }
-    if (avail == 0) { g_player.primed = false; return 0; }
+    if (avail == 0) { g_player.primed = false; g_player.underruns++; return 0; }
     int n = std::min<int>(avail, env->GetArrayLength(out)) & ~1;
     std::vector<int16_t> tmp(n);
     n = g_player.pcm.getDataFromBuffer(tmp.data(), n) & ~1;
@@ -343,6 +354,23 @@ JNI(jstring, playStatus)(JNIEnv* env, jobject) {
                   g_player.rate.load(), g_player.frameErrors.load(), g_player.aacErrors.load(),
                   g_player.rsErrors.load(), g_ctl.snr.load());
     return env->NewStringUTF((std::string(buf) + dls).c_str());
+}
+
+// Log only: "audio 98% buf 420 ms under 0 | iq 2048 kS/s fill 35 ms drop 0"
+// audio % = decoded audio per second of wall time since the last call (100% = real time).
+JNI(jstring, audioStats)(JNIEnv* env, jobject) {
+    static int64_t lastNs = 0, lastProduced = 0, lastBytes = 0;
+    int64_t now = duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
+    int64_t prod = g_player.produced, bytes = g_input.totalSamples * 2;
+    double secs = lastNs ? (now - lastNs) / 1e9 : 0;
+    double audioPct = secs > 0 ? 100.0 * (prod - lastProduced) / (secs * 96000.0) : 0;
+    double iqRate = secs > 0 ? (bytes - lastBytes) / 2 / secs / 1e3 : 0;
+    lastNs = now; lastProduced = prod; lastBytes = bytes;
+    char buf[200];
+    std::snprintf(buf, sizeof buf, "audio %.0f%% buf %d ms under %d | iq %.0f kS/s fill %d ms drop %lld",
+                  audioPct, g_player.pcm.GetRingBufferReadAvailable() / 96, g_player.underruns.load(),
+                  iqRate, g_input.buf.GetRingBufferReadAvailable() / 4096, (long long)g_input.dropped.load());
+    return env->NewStringUTF(buf);
 }
 
 // Check the channel the tuner is on now (Kotlin has tuned it and waited for the

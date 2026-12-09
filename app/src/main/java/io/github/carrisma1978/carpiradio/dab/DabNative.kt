@@ -35,6 +35,8 @@ object DabNative {
     external fun readAudio(out: ShortArray, volume: Float): Int
     /** "<mode> <rate> Hz|frame f aac a rs r|snr s|<dynamic label>" */
     external fun playStatus(): String
+    /** Log only: decode speed, audio buffer, underruns, IQ rate and drops. */
+    external fun audioStats(): String
     /** Makes a running scanChannel return early. */
     external fun cancel()
 

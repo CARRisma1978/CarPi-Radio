@@ -58,7 +58,12 @@ object RadioEngine {
     @Volatile var dabStation: DabStation? = null; private set
     /** DAB mode: the read loop feeds IQ to the DAB decoder and plays its audio. */
     @Volatile private var dabPlaying = false
-    private val dabPcm = ShortArray(9600)          // 100 ms of 48 kHz stereo
+    private val dabPcm = ShortArray(4800)          // 50 ms of 48 kHz stereo
+    /** DAB audio thread: drains the decoder into the AudioTrack, paced by the track,
+     *  so a blocking track.write never holds up the IQ read loop. */
+    @Volatile private var dabAudio: Thread? = null
+    @Volatile private var trackPaused = false
+    @Volatile private var audioTrack: AudioTrack? = null
 
     /** Counts 20 ms IQ blocks received - used to wait for fresh samples after retuning. */
     @Volatile var blockCount = 0L; private set
@@ -96,6 +101,7 @@ object RadioEngine {
         running = false
         if (dabPlaying || dabStation != null) {
             dabPlaying = false; dabStation = null
+            dabAudio?.let { it.join(1000); dabAudio = null }
             DabNative.stopPlay()
         }
         spectrumSink = null
@@ -148,7 +154,29 @@ object RadioEngine {
         dabStation = st
         dabPlaying = true
         audioHoldUntilNs = 0
+        if (dabAudio == null) dabAudio = Thread({ dabAudioLoop() }, "CarPiRadio-dab-audio").also { it.start() }
         notifyListeners()
+    }
+
+    private fun dabAudioLoop() {
+        try {
+            while (running && dabPlaying) {
+                val t = audioTrack ?: break
+                if (paused || muted) {
+                    if (!trackPaused) { t.pause(); t.flush(); trackPaused = true }
+                    DabNative.readAudio(dabPcm, 0f)          // keep the decoder buffer drained
+                    Thread.sleep(20)
+                    continue
+                }
+                val n = DabNative.readAudio(dabPcm, receiver.volume)
+                if (n > 0) {
+                    if (trackPaused) { t.play(); trackPaused = false }
+                    t.write(dabPcm, 0, n)                    // blocks until the track has room
+                } else Thread.sleep(10)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "dab audio", e)
+        }
     }
 
     /** Back to FM (any FM tuning, scan or seek calls this): stops the DAB decoder,
@@ -158,6 +186,7 @@ object RadioEngine {
         Log.i(TAG, "leave DAB ${dabStation?.name}")
         dabPlaying = false
         dabStation = null
+        dabAudio?.let { it.join(1000); dabAudio = null }
         DabNative.stopPlay()
         setSampleRate(FmReceiver.IN_RATE)
         setGain(null)
@@ -271,6 +300,7 @@ object RadioEngine {
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
             track.play()
+            audioTrack = track
 
             receiver.resetStation()
             audioHoldUntilNs = System.nanoTime() + START_SILENCE_MS * 1_000_000L
@@ -284,15 +314,15 @@ object RadioEngine {
             var lastLog = System.currentTimeMillis()
             var busyNs = 0L
             var blocks = 0
-            var trackPaused = false
+            trackPaused = false
 
             while (running) {
                 input.readFully(raw)
                 val t0 = System.nanoTime()
                 val sink = spectrumSink
-                val dab = dabPlaying
+                val dab = dabPlaying || dabAudio != null
                 val n = when {
-                    dab -> { DabNative.push(raw, chunk); DabNative.readAudio(dabPcm, receiver.volume) }
+                    dab -> { DabNative.push(raw, chunk); 0 }   // audio: dabAudioLoop
                     sink != null -> { sink(raw, chunk); 0 }
                     else -> receiver.process(raw, chunk, pcm)
                 }
@@ -300,20 +330,22 @@ object RadioEngine {
                 blocks++
                 blockCount++
 
-                // DAB audio arrives in bursts: a block without audio is normal there.
-                if (paused || muted || (n == 0 && !dab) || System.nanoTime() < audioHoldUntilNs) {
+                if (dab) {
+                    // track owned by dabAudioLoop
+                } else if (paused || muted || n == 0 || System.nanoTime() < audioHoldUntilNs) {
                     if (!trackPaused) { track.pause(); track.flush(); trackPaused = true }
                 } else if (n > 0) {
                     if (trackPaused) { track.play(); trackPaused = false }
-                    track.write(if (dab) dabPcm else pcm, 0, n)
+                    track.write(pcm, 0, n)
                 }
 
                 val now = System.currentTimeMillis()
                 if (now - lastLog >= 5000) {
                     cpuLoad = busyNs / 1e9f / (blocks * 0.02f)
                     val ds = dabStation
-                    if (ds != null) Log.i(TAG, "dab %s %s %s: %s mode=%s".format(
-                        ds.channel, Integer.toHexString(ds.sid), ds.name, DabNative.playStatus(), mode()))
+                    if (ds != null) Log.i(TAG, "dab %s %s %s: %s mode=%s cpu=%.0f%% | %s".format(
+                        ds.channel, Integer.toHexString(ds.sid), ds.name, DabNative.playStatus(), mode(),
+                        cpuLoad * 100, DabNative.audioStats()))
                     else Log.i(TAG, String.format(
                         "f=%.2f MHz sig=%.1f dB pilot=%.3f stereo=%b rds sync=%b good=%d bad=%d pi=%04X ps='%s' tp=%b ta=%b mode=%s cpu=%.0f%%",
                         frequencyHz / 1e6, receiver.signalDb, receiver.pilotLevel, receiver.stereo,
@@ -334,6 +366,8 @@ object RadioEngine {
             synchronized(outLock) { out = null }
             try { socket?.close() } catch (_: Exception) {}
             socket = null
+            dabAudio?.let { it.join(1000); dabAudio = null }
+            audioTrack = null
             try { track?.stop(); track?.release() } catch (_: Exception) {}
             running = false
             if (state != State.ERROR) state = State.STOPPED
