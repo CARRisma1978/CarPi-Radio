@@ -16,6 +16,15 @@ object DabNative {
 
     external fun version(): String
     external fun channelSummary(): String
+    /** Band III channel names 5A .. 13F, separated by spaces. */
+    external fun channelNames(): String
+    external fun channelFrequency(name: String): Int
+    /** Raw rtl_tcp IQ bytes (2.048 MS/s) for the decoder. */
+    external fun push(data: ByteArray, len: Int)
+    /** Checks the channel the tuner is on now (blocking, up to ~20 s). "" = no DAB signal. */
+    external fun scanChannel(freqHz: Int): String
+    /** Makes a running scanChannel return early. */
+    external fun cancel()
 
     /** Logs one line proving the decoder is present, e.g. at app start. */
     fun logStatus() {

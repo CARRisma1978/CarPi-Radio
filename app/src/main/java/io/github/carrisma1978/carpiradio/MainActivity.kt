@@ -197,6 +197,35 @@ class MainActivity : Activity() {
 
     // ---------------------------------------------------------------- scan + station list
 
+    /** DAB step 2 test: scan Band III, show progress, results go to the log. */
+    private fun startDabScan() {
+        if (!needRadio()) return
+        if (!io.github.carrisma1978.carpiradio.dab.DabNative.loaded) {
+            Toast.makeText(this, "DAB library not loaded", Toast.LENGTH_LONG).show(); return
+        }
+        if (Scanner.busy) { Toast.makeText(this, "Busy: seek/scan still running", Toast.LENGTH_SHORT).show(); return }
+        val text = TextView(this).apply {
+            setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            setPadding(dp(16), dp(8), dp(16), dp(8)); this.text = "Starting…"
+        }
+        val dlg = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("DAB scan (test)")
+            .setView(text)
+            .setNegativeButton("Cancel") { _, _ -> Scanner.cancel() }
+            .setCancelable(false)
+            .create()
+        dlg.show()
+        Scanner.dabScan(
+            onProgress = { line -> main.post { text.text = line } },
+            onDone = { list ->
+                main.post {
+                    dlg.dismiss()
+                    val msg = if (list == null) "DAB scan cancelled" else "DAB scan: ${list.size} ensembles found (details in the log)"
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                }
+            })
+    }
+
     private fun startScan() {
         if (!needRadio()) return
         val graph = ScanGraphView(this)
@@ -358,6 +387,12 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             addView(button("Export radio.cfg") { exportCfg() })
             addView(button("Import radio.cfg") { pickImport() })
+        })
+
+        // DAB step 2 (TEST ONLY): logs the ensembles and services found.
+        box.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(button("DAB scan (test)") { startDabScan() })
         })
 
         AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)

@@ -1,7 +1,9 @@
 package io.github.carrisma1978.carpiradio
 
 import android.util.Log
+import io.github.carrisma1978.carpiradio.dab.DabNative
 import io.github.carrisma1978.carpiradio.dsp.Fft
+import io.github.carrisma1978.carpiradio.dsp.FmReceiver
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -30,6 +32,7 @@ object Scanner {
     private const val KEEP_DB = 15f            // keep a peak with no pilot/RDS only if this strong
     private const val SPAN_HZ = 550_000        // channels used each side of the tuner centre
     private const val TAG = RadioEngine.TAG
+    private const val DAB_RATE = 2_048_000     // DAB needs exactly 2.048 MS/s
 
     fun channelFreq(i: Int) = Presets.FM_MIN + i * Presets.STEP
     fun channelOf(hz: Int) = (hz - Presets.FM_MIN + Presets.STEP / 2) / Presets.STEP
@@ -52,7 +55,7 @@ object Scanner {
     /** Latest full-scan picture (also shown in the station list). */
     @Volatile var picture = Picture(); private set
 
-    fun cancel() { cancelled = true }
+    fun cancel() { cancelled = true; if (DabNative.loaded) DabNative.cancel() }
 
     // ------------------------------------------------------------------ full scan
 
@@ -139,6 +142,64 @@ object Scanner {
                 onDone(result, floor)
             }
         }, "CarPiRadio-scan").apply { start() }
+    }
+
+    // ------------------------------------------------------------------ DAB scan
+
+    /**
+     * DAB step 2 (test): checks every Band III channel (5A..13F) with the welle.io
+     * decoder and logs what it finds. The FM engine keeps the SDR connection: the
+     * raw IQ goes to the decoder through spectrumSink at 2.048 MS/s.
+     * @param onProgress called (on the scan thread) with a progress line
+     * @param onDone     called (on the scan thread) with one line per ensemble found, or null if cancelled
+     */
+    fun dabScan(onProgress: (String) -> Unit, onDone: (List<String>?) -> Unit) {
+        if (busy || !RadioEngine.isRunning || !DabNative.loaded) return
+        busy = true; cancelled = false
+        thread = Thread({
+            val returnTo = RadioEngine.frequencyHz
+            var result: List<String>? = null
+            begin()
+            try {
+                val names = DabNative.channelNames().split(" ")
+                val found = ArrayList<String>()
+                Log.i(TAG, "dab scan begin: ${names.size} channels")
+                RadioEngine.setSampleRate(DAB_RATE)
+                RadioEngine.setGain(null)
+                RadioEngine.spectrumSink = { raw, len -> DabNative.push(raw, len) }
+                val t0 = System.currentTimeMillis()
+                for ((n, ch) in names.withIndex()) {
+                    if (cancelled) break
+                    val hz = DabNative.channelFrequency(ch)
+                    onProgress("Channel $ch (${n + 1} of ${names.size}), ${found.size} found…")
+                    RadioEngine.tuneRaw(hz)
+                    Thread.sleep(retuneHoldMs())          // old channel's buffered samples
+                    val ts = System.currentTimeMillis()
+                    val r = DabNative.scanChannel(hz)
+                    val took = System.currentTimeMillis() - ts
+                    if (cancelled) break
+                    if (r.isEmpty()) {
+                        Log.i(TAG, "dab scan %s %.3f: no signal (%d ms)".format(ch, hz / 1e6, took))
+                    } else {
+                        Log.i(TAG, "dab scan %s %.3f: %s (%d ms)".format(ch, hz / 1e6, r, took))
+                        found.add("$ch: $r")
+                    }
+                }
+                if (!cancelled) {
+                    result = found
+                    Log.i(TAG, "dab scan end: ${found.size} ensembles in ${(System.currentTimeMillis() - t0) / 1000} s")
+                } else Log.i(TAG, "dab scan cancelled")
+            } catch (e: Exception) {
+                Log.e(TAG, "dab scan failed", e)
+            } finally {
+                RadioEngine.spectrumSink = null
+                RadioEngine.setSampleRate(FmReceiver.IN_RATE)
+                RadioEngine.setGain(null)
+                if (RadioEngine.isRunning) RadioEngine.tune(returnTo)
+                end()
+                onDone(result)
+            }
+        }, "CarPiRadio-dabscan").apply { start() }
     }
 
     // ------------------------------------------------------------------ seek

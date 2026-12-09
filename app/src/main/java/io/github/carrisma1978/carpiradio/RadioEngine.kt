@@ -109,6 +109,9 @@ object RadioEngine {
         notifyListeners()
     }
 
+    /** rtl_tcp sample rate (FM uses FmReceiver.IN_RATE, DAB 2.048 MS/s). */
+    fun setSampleRate(hz: Int) = sendCommand(0x02, hz)
+
     /** Tune the hardware directly (no FM offset) - used by the wideband scan. */
     fun tuneRaw(centreHz: Int) = sendCommand(0x01, centreHz)
 
