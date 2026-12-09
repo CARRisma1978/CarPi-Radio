@@ -142,6 +142,11 @@ static bool waitFor(const std::function<bool()>& done, int ms) {
     return done();
 }
 
+static std::string trim(const std::string& s) {
+    size_t a = s.find_first_not_of(' '), b = s.find_last_not_of(' ');
+    return a == std::string::npos ? "" : s.substr(a, b - a + 1);
+}
+
 static std::string hex(uint32_t v) { char b[16]; std::snprintf(b, sizeof b, "%X", v); return b; }
 
 // ---- JNI ---------------------------------------------------------------------
@@ -232,7 +237,12 @@ std::string scanChannelCore(int freqHz) {
 
         // Signal present or not: welle.io decides within about 5 frames (0.5 s).
         waitFor([] { return g_ctl.signal.load() != -1; }, 3000);
-        if (g_ctl.signal.load() == 1) {
+        // welle.io's signal detection also fires on some empty channels (build 19:
+        // 28 false hits, all with 0 good FIBs), so a channel only counts once a
+        // FIB has passed its CRC.
+        bool fibSeen = g_ctl.signal.load() == 1 &&
+                       waitFor([] { return g_ctl.fibOk.load() > 0; }, 4000);
+        if (fibSeen) {
             waitFor([&] { return !rx.getServiceList().empty(); }, 8000);
             if (!g_cancel && !rx.getServiceList().empty())
                 wait_for_complete_ensemble(rx, [] { return g_cancel.load(); });
@@ -240,20 +250,20 @@ std::string scanChannelCore(int freqHz) {
             auto services = rx.getServiceList();
             char head[200];
             std::snprintf(head, sizeof head, "ensemble '%s' EId %s snr %.1f fib %d/%d services %zu:",
-                          rx.getEnsembleLabel().utf8_label().c_str(), hex(rx.getEnsembleId()).c_str(),
+                          trim(rx.getEnsembleLabel().utf8_label()).c_str(), hex(rx.getEnsembleId()).c_str(),
                           g_ctl.snr.load(), g_ctl.fibOk.load(), g_ctl.fibBad.load(), services.size());
             result = head;
             for (size_t i = 0; i < services.size(); i++) {
                 const auto& s = services[i];
-                result += (i ? "; '" : " '") + s.serviceLabel.utf8_label() + "' " + hex(s.serviceId);
+                result += (i ? "; '" : " '") + trim(s.serviceLabel.utf8_label()) + "' " + hex(s.serviceId);
             }
         }
         rx.stop();
     }
     // Always report the input check, also for "no signal" (Kotlin: before the first ';;').
     char diag[200];
-    std::snprintf(diag, sizeof diag, "%s sync %d snr %.1f", g_input.stats().c_str(),
-                  g_ctl.signal.load(), g_ctl.snr.load());
+    std::snprintf(diag, sizeof diag, "%s sync %d snr %.1f fib %d/%d", g_input.stats().c_str(),
+                  g_ctl.signal.load(), g_ctl.snr.load(), g_ctl.fibOk.load(), g_ctl.fibBad.load());
     return std::string(diag) + ";;" + result;
 }
 

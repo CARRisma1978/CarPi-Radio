@@ -188,7 +188,7 @@ object Scanner {
                     val took = System.currentTimeMillis() - ts
                     if (cancelled) break
                     if (r.isEmpty()) {
-                        Log.i(TAG, "dab scan %s %.3f: no signal (%d ms) [%s]".format(ch, hz / 1e6, took, diag))
+                        Log.i(TAG, "dab scan %s %.3f: no ensemble (%d ms) [%s]".format(ch, hz / 1e6, took, diag))
                     } else {
                         Log.i(TAG, "dab scan %s %.3f: %s (%d ms) [%s]".format(ch, hz / 1e6, r, took, diag))
                         found.add("$ch: $r")
