@@ -1,0 +1,371 @@
+package io.github.carrisma1978.carpiradio
+
+import android.util.Log
+import io.github.carrisma1978.carpiradio.dsp.Fft
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.log10
+import kotlin.math.max
+
+/**
+ * Band scan and seek.
+ *
+ * Pass 1 (fast, ~15 s): the tuner hops across the band in 0.5 MHz steps with a fixed gain; an FFT
+ * of each 1.44 MHz window gives the level of every 100 kHz channel. Each channel is seen in 2-3
+ * windows at different offsets and the LOWEST reading is kept - this removes the mirror images an
+ * RTL dongle produces. Candidates = local peaks at least 8 dB above the noise floor.
+ *
+ * Pass 2: each candidate is tuned normally (audio muted) to check the stereo pilot and read the
+ * RDS name and the traffic (TP) flag.
+ */
+object Scanner {
+    const val CHANNELS = (Presets.FM_MAX - Presets.FM_MIN) / Presets.STEP + 1   // 206
+    private const val SCAN_GAIN = 280          // 28.0 dB fixed gain while measuring levels
+    private const val CAND_DB = 8f             // full scan: peak above the noise floor
+    private const val SEEK_DB = 10f            // seek: a bit stricter
+    private const val KEEP_DB = 15f            // keep a peak with no pilot/RDS only if this strong
+    private const val SPAN_HZ = 550_000        // channels used each side of the tuner centre
+    private const val TAG = RadioEngine.TAG
+
+    fun channelFreq(i: Int) = Presets.FM_MIN + i * Presets.STEP
+    fun channelOf(hz: Int) = (hz - Presets.FM_MIN + Presets.STEP / 2) / Presets.STEP
+
+    data class Station(val freqHz: Int, val level: Float, val stereo: Boolean, val tp: Boolean, val ps: String)
+
+    /** Live scan picture for the graph. Kinds: 0 none, 1 candidate (checking), 2 mono, 3 stereo, 4 rejected. */
+    class Picture {
+        val level = FloatArray(CHANNELS) { Float.NaN }   // dB above the floor
+        val kind = IntArray(CHANNELS)
+        val name = arrayOfNulls<String>(CHANNELS)
+        @Volatile var current = -1
+        @Volatile var phase = ""
+    }
+
+    @Volatile var busy = false; private set
+    @Volatile private var cancelled = false
+    private var thread: Thread? = null
+
+    /** Latest full-scan picture (also shown in the station list). */
+    @Volatile var picture = Picture(); private set
+
+    fun cancel() { cancelled = true }
+
+    // ------------------------------------------------------------------ full scan
+
+    /**
+     * @param onUpdate called (on the scan thread) whenever the picture changes
+     * @param onDone   called (on the scan thread) with the stations found, or null if cancelled
+     */
+    fun fullScan(onUpdate: () -> Unit, onDone: (List<Station>?, Float) -> Unit) {
+        if (busy || !RadioEngine.isRunning) return
+        busy = true; cancelled = false
+        val pic = Picture()
+        picture = pic
+        thread = Thread({
+            val returnTo = RadioEngine.frequencyHz
+            var result: List<Station>? = null
+            var floor = 0f
+            begin()
+            try {
+                // ---- pass 1: levels ----
+                pic.phase = "Measuring signal levels…"
+                val minDb = FloatArray(CHANNELS) { Float.MAX_VALUE }
+                val spec = Spectrum()
+                lastShape = null
+                RadioEngine.setGain(SCAN_GAIN)
+                RadioEngine.spectrumSink = spec::feed
+                var centre = Presets.FM_MIN + SPAN_HZ    // 88.05 MHz: DC falls between channels
+                while (centre - SPAN_HZ <= Presets.FM_MAX && !cancelled) {
+                    val p = measureHop(spec, centre) ?: break
+                    for (k in p.indices) {
+                        val f = centre - SPAN_HZ + k * Presets.STEP
+                        if (f < Presets.FM_MIN || f > Presets.FM_MAX) continue
+                        val ch = channelOf(f)
+                        if (p[k] < minDb[ch]) minDb[ch] = p[k]
+                    }
+                    floor = percentile(minDb.filter { it != Float.MAX_VALUE }, 0.2f)
+                    for (ch in 0 until CHANNELS) if (minDb[ch] != Float.MAX_VALUE) pic.level[ch] = minDb[ch] - floor
+                    pic.current = channelOf(centre)
+                    onUpdate()
+                    centre += 500_000
+                }
+                RadioEngine.spectrumSink = null
+                RadioEngine.setGain(null)
+                if (cancelled) return@Thread
+
+                val cands = (0 until CHANNELS).filter { isPeak(pic.level, it, CAND_DB) }
+                Log.i(TAG, "scan pass 1: floor=%.1f dB, %d candidates: %s, latency %d ms".format(
+                    floor, cands.size, cands.joinToString { formatMhz(channelFreq(it)) }, latencyMs()))
+                for (c in cands) pic.kind[c] = 1
+                onUpdate()
+
+                // ---- pass 2: pilot + RDS ----
+                val found = ArrayList<Station>()
+                RadioEngine.receiver.rdsOnly = true
+                for ((n, ch) in cands.withIndex()) {
+                    if (cancelled) break
+                    pic.phase = "Reading station names ${n + 1} of ${cands.size}…"
+                    pic.current = ch
+                    onUpdate()
+                    val st = probe(channelFreq(ch), pic.level[ch]) ?: break
+                    if (st.stereo || st.ps.isNotBlank() || st.level >= KEEP_DB) {
+                        found.add(st)
+                        pic.kind[ch] = if (st.stereo) 3 else 2
+                        pic.name[ch] = st.ps.trim().ifEmpty { null }
+                    } else {
+                        pic.kind[ch] = 4
+                    }
+                    Log.i(TAG, "scan %s: level=%.1f stereo=%b tp=%b ps='%s' -> %s".format(
+                        formatMhz(st.freqHz), st.level, st.stereo, st.tp, st.ps,
+                        if (pic.kind[ch] == 4) "rejected" else "kept"))
+                    onUpdate()
+                }
+                if (!cancelled) result = found
+            } catch (e: Exception) {
+                Log.e(TAG, "scan failed", e)
+            } finally {
+                RadioEngine.spectrumSink = null
+                RadioEngine.setGain(null)
+                RadioEngine.receiver.rdsOnly = false
+                if (RadioEngine.isRunning) RadioEngine.tune(returnTo)
+                pic.current = -1
+                pic.phase = if (result != null) "Found ${result.size} stations" else "Scan cancelled"
+                end()
+                onUpdate()
+                onDone(result, floor)
+            }
+        }, "CarPiRadio-scan").apply { start() }
+    }
+
+    // ------------------------------------------------------------------ seek
+
+    /**
+     * Seek to the next station up (dir=+1) or down (dir=-1).
+     * [floorDb] = noise floor from the last full scan, or null to estimate it from each window.
+     * @param onDone called (on the scan thread) with the new frequency, or null if nothing found
+     */
+    fun seek(dir: Int, floorDb: Float?, onDone: (Int?) -> Unit) {
+        if (busy || !RadioEngine.isRunning) return
+        busy = true; cancelled = false
+        thread = Thread({
+            val start = RadioEngine.frequencyHz
+            var found: Int? = null
+            begin()
+            try {
+                val spec = Spectrum()
+                lastShape = null
+                RadioEngine.setGain(SCAN_GAIN)
+                RadioEngine.spectrumSink = spec::feed
+                var from = start
+                var covered = 0
+                val bandWidth = Presets.FM_MAX - Presets.FM_MIN + Presets.STEP
+                search@ while (covered <= bandWidth && !cancelled) {
+                    // window of 12 channels starting at `from`; only the 10 inner ones are judged
+                    // (they have a neighbour on both sides), then the window moves on 10 channels
+                    val centre = from + dir * SPAN_HZ
+                    val p = measureHop(spec, centre) ?: break
+                    val floor = floorDb ?: percentile(p.toList(), 0.25f)
+                    val inner = if (dir > 0) 1..p.size - 2 else (p.size - 2) downTo 1
+                    for (k in inner) {
+                        val f = centre - SPAN_HZ + k * Presets.STEP
+                        if (f < Presets.FM_MIN || f > Presets.FM_MAX || f == start) continue
+                        if ((f - start) * dir <= 0 && covered == 0) continue
+                        if (p[k] - floor >= SEEK_DB && p[k] >= p[k - 1] && p[k] >= p[k + 1]) {
+                            // confirm from a different window position (rules out mirror images)
+                            val c2 = f + 250_000 * dir
+                            val p2 = measureHop(spec, c2) ?: break@search
+                            val k2 = (f - (c2 - SPAN_HZ)) / Presets.STEP
+                            if (p2[k2] - floor >= SEEK_DB) { found = f; break@search }
+                        }
+                    }
+                    from += dir * 10 * Presets.STEP
+                    covered += 10 * Presets.STEP
+                    if (dir > 0 && from > Presets.FM_MAX) from = Presets.FM_MIN - Presets.STEP
+                    if (dir < 0 && from < Presets.FM_MIN) from = Presets.FM_MAX + Presets.STEP
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "seek failed", e)
+            } finally {
+                RadioEngine.spectrumSink = null
+                RadioEngine.setGain(null)
+                if (RadioEngine.isRunning) RadioEngine.tune(found ?: start)
+                Log.i(TAG, "seek ${if (dir > 0) "up" else "down"} from ${formatMhz(start)}: ${found?.let { formatMhz(it) } ?: "nothing found"}")
+                end()
+                onDone(found)
+            }
+        }, "CarPiRadio-seek").apply { start() }
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    private var wasMuted = false
+
+    private fun begin() {
+        wasMuted = RadioEngine.muted
+        RadioEngine.scanning = true
+        RadioEngine.setMuted(true)
+    }
+
+    private fun end() {
+        RadioEngine.scanning = false
+        RadioEngine.setMuted(wasMuted)
+        busy = false
+    }
+
+    private fun isPeak(lv: FloatArray, i: Int, minDb: Float): Boolean {
+        val v = lv[i]
+        if (v.isNaN() || v < minDb) return false
+        for (d in -2..2) {
+            if (d == 0) continue
+            val j = i + d
+            if (j < 0 || j >= lv.size || lv[j].isNaN()) continue
+            // ties: the lower channel wins
+            if (lv[j] > v || (lv[j] == v && j < i)) return false
+        }
+        return true
+    }
+
+    private fun percentile(v: List<Float>, p: Float): Float {
+        if (v.isEmpty()) return 0f
+        val s = v.sorted()
+        return s[((s.size - 1) * p).toInt()]
+    }
+
+    // ---- waiting for fresh samples after a retune ----
+
+    private val latencies = ArrayList<Int>()   // blocks (20 ms) until the spectrum changed
+    private fun latencyMs() = if (latencies.isEmpty()) -1 else latencies.sorted()[latencies.size / 2] * 20
+
+    /** Waits for [n] more 20 ms blocks. Returns false if cancelled or the radio stopped. */
+    private fun waitBlocks(n: Int): Boolean {
+        val target = RadioEngine.blockCount + n
+        while (RadioEngine.blockCount < target) {
+            if (cancelled || !RadioEngine.isRunning) return false
+            Thread.sleep(5)
+        }
+        return !cancelled
+    }
+
+    private var lastShape: FloatArray? = null
+
+    /**
+     * Retunes to [centreHz] and returns the level (dB) of the 12 channels from centre-550 kHz to
+     * centre+550 kHz, or null if cancelled.
+     */
+    private fun measureHop(spec: Spectrum, centreHz: Int): FloatArray? {
+        RadioEngine.tuneRaw(centreHz)
+        val learned = latencies.size >= 3
+        if (learned) {
+            val med = latencies.sorted()[latencies.size / 2]
+            if (!waitBlocks(max(med * 3 / 2, 5) + 2)) return null
+        } else {
+            // until we know the driver's buffering delay: wait for the spectrum to change
+            val old = lastShape
+            var waited = 0
+            if (old == null) {
+                // first window: nothing to compare with yet, so allow a generous 0.5 s
+                if (!waitBlocks(25)) return null
+            } else while (true) {
+                spec.reset()
+                if (!waitBlocks(3)) return null
+                waited += 3
+                val shape = spec.shape()
+                if (shapeDiff(old, shape) > 1.5f) { latencies.add(waited); break }
+                if (waited >= 75) break     // 1.5 s: both windows are probably just noise
+            }
+            if (!waitBlocks(2)) return null
+        }
+        spec.reset()
+        if (!waitBlocks(6)) return null           // 120 ms of averaging
+        lastShape = spec.shape()
+        return FloatArray(2 * SPAN_HZ / Presets.STEP + 1) { k ->
+            spec.channelDb(-SPAN_HZ + k * Presets.STEP)
+        }
+    }
+
+    private fun shapeDiff(a: FloatArray, b: FloatArray): Float {
+        var s = 0f
+        for (i in a.indices) s += abs(a[i] - b[i])
+        return s / a.size
+    }
+
+    /** Tunes the FM receiver to [hz] (muted, RDS-only) and checks pilot, RDS name and TP flag. */
+    private fun probe(hz: Int, level: Float): Station? {
+        val rx = RadioEngine.receiver
+        RadioEngine.tune(hz)
+        val settle = if (latencies.isEmpty()) 15 else latencies.sorted()[latencies.size / 2] * 3 / 2 + 3
+        if (!waitBlocks(settle)) return null
+        rx.resetStation()
+        var stereoSeen = 0
+        var blocks = 0
+        // up to 1.5 s to find a pilot or RDS; if RDS is there, up to 6 s more for the name
+        while (true) {
+            if (!waitBlocks(5)) return null
+            blocks += 5
+            if (rx.stereo) stereoSeen++
+            val haveRds = rx.rds.synced || rx.rds.pi >= 0
+            if (rx.rds.ps.isNotBlank()) break
+            if (blocks >= 75 && !haveRds) break
+            if (blocks >= 375) break
+        }
+        return Station(hz, level, stereoSeen >= 3, rx.rds.tp, rx.rds.ps.trim())
+    }
+
+    /** Averaged power spectrum of the raw IQ (fed on the DSP thread). */
+    private class Spectrum {
+        val n = 2048
+        private val fft = Fft(n)
+        private val win = FloatArray(n) { (0.5 - 0.5 * cos(2 * PI * it / n)).toFloat() }
+        private val re = FloatArray(n)
+        private val im = FloatArray(n)
+        private val acc = DoubleArray(n)
+        private var frames = 0
+        private val binHz = 1_440_000.0 / n
+
+        fun feed(raw: ByteArray, len: Int) {
+            val nSamp = len / 2
+            val count = 4
+            val spacing = (nSamp - n) / (count - 1)
+            for (f in 0 until count) {
+                val s0 = f * spacing
+                for (k in 0 until n) {
+                    val j = 2 * (s0 + k)
+                    re[k] = ((raw[j].toInt() and 0xFF) - 127.5f) * win[k]
+                    im[k] = ((raw[j + 1].toInt() and 0xFF) - 127.5f) * win[k]
+                }
+                fft.transform(re, im)
+                synchronized(this) {
+                    for (k in 0 until n) acc[k] += (re[k] * re[k] + im[k] * im[k]).toDouble()
+                    frames++
+                }
+            }
+        }
+
+        fun reset() = synchronized(this) { java.util.Arrays.fill(acc, 0.0); frames = 0 }
+
+        /** 64 coarse bands in dB - used to see when the samples come from the new frequency. */
+        fun shape(): FloatArray = synchronized(this) {
+            val out = FloatArray(64)
+            val w = n / 64
+            for (b in 0 until 64) {
+                var s = 0.0
+                for (k in b * w until (b + 1) * w) s += acc[k]
+                out[b] = (10 * log10(s / max(frames, 1) + 1e-9)).toFloat()
+            }
+            out
+        }
+
+        /** Power (dB) within +/-75 kHz of [offsetHz] from the tuner centre, ignoring the DC spike. */
+        fun channelDb(offsetHz: Int): Float = synchronized(this) {
+            val c = Math.round(offsetHz / binHz).toInt()
+            val half = (75_000 / binHz).toInt()
+            var s = 0.0
+            for (b in c - half..c + half) {
+                if (abs(b) <= 7) continue
+                s += acc[((b % n) + n) % n]
+            }
+            (10 * log10(s / max(frames, 1) + 1e-9)).toFloat()
+        }
+    }
+}

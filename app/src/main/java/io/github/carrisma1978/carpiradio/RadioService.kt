@@ -1,0 +1,358 @@
+package io.github.carrisma1978.carpiradio
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.media.MediaMetadata
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.util.Log
+import android.widget.Toast
+
+/**
+ * Foreground service: keeps the radio playing when the app is in the background, owns the
+ * MediaSession (media keys, steering-wheel controls, the CarPiHAT script's pause/play) and
+ * audio focus, and runs traffic-announcement (TA) standby:
+ *
+ *  - another app (e.g. Poweramp) takes the audio, TA on and the station has TP:
+ *      radio muted, dongle keeps running (RDS only) = "TA standby"
+ *  - TA flag goes on in standby: transient audio focus (Poweramp pauses), announcement plays,
+ *      banner shown; TA off again: muted, focus given back (Poweramp resumes)
+ *  - TA off (or no TP): radio stops and the SDR driver is released
+ */
+class RadioService : Service() {
+
+    companion object {
+        const val ACTION_START = "io.github.carrisma1978.carpiradio.START"
+        const val ACTION_STOP = "io.github.carrisma1978.carpiradio.STOP"
+        const val EXTRA_FREQ = "freq"
+        private const val CHANNEL_ID = "radio"
+        private const val TRAFFIC_CHANNEL_ID = "traffic"
+        private const val NOTIF_ID = 1
+        private const val TRAFFIC_NOTIF_ID = 2
+
+        fun start(context: Context, freqHz: Int) {
+            val i = Intent(context, RadioService::class.java).setAction(ACTION_START).putExtra(EXTRA_FREQ, freqHz)
+            context.startForegroundService(i)
+        }
+
+        fun stop(context: Context) {
+            context.startService(Intent(context, RadioService::class.java).setAction(ACTION_STOP))
+        }
+    }
+
+    private lateinit var session: MediaSession
+    private lateinit var audioManager: AudioManager
+    private lateinit var focusRequest: AudioFocusRequest
+    private lateinit var taFocusRequest: AudioFocusRequest
+    private lateinit var presets: Presets
+    private val main = Handler(Looper.getMainLooper())
+    private var resumeOnFocusGain = false
+    /** A TA was interrupted (e.g. phone call): ignore it until the TA flag clears. */
+    private var taSuppressed = false
+    private var lastTitle = ""
+    private var lastText = ""
+    private var lastState = -1
+
+    private val listener: () -> Unit = { main.post { refresh() } }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        presets = Presets(this)
+        audioManager = getSystemService(AudioManager::class.java)
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel(CHANNEL_ID, "Radio", NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel(TRAFFIC_CHANNEL_ID, "Traffic announcements",
+            NotificationManager.IMPORTANCE_HIGH).apply { setSound(null, null) })
+
+        session = MediaSession(this, "CarPiRadio").apply {
+            setCallback(object : MediaSession.Callback() {
+                override fun onPlay() = play()
+                override fun onPause() = pause()
+                override fun onStop() = stopRadio()
+                override fun onSkipToNext() = step(+1)
+                override fun onSkipToPrevious() = step(-1)
+            })
+            setSessionActivity(PendingIntent.getActivity(this@RadioService, 0,
+                Intent(this@RadioService, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
+            isActive = true
+        }
+
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
+
+        focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(attrs)
+            .setOnAudioFocusChangeListener { change ->
+                when (change) {
+                    AudioManager.AUDIOFOCUS_LOSS -> {
+                        resumeOnFocusGain = false
+                        lostToOtherApp()
+                    }
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                        resumeOnFocusGain = RadioEngine.state == RadioEngine.State.PLAYING
+                        pause(false)
+                    }
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> RadioEngine.setDuck(true)
+                    AudioManager.AUDIOFOCUS_GAIN -> {
+                        RadioEngine.setDuck(false)
+                        if (resumeOnFocusGain) play()
+                        resumeOnFocusGain = false
+                    }
+                }
+            }
+            .build()
+
+        // Used only for traffic announcements while another app has the audio.
+        taFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            .setAudioAttributes(attrs)
+            .setOnAudioFocusChangeListener { change ->
+                if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                    if (RadioEngine.taActive) { taSuppressed = true; endTa(giveBackFocus = false) }
+                }
+            }
+            .build()
+
+        synchronized(RadioEngine.listeners) { RadioEngine.listeners.add(listener) }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> { stopRadio(); return START_NOT_STICKY }
+            else -> {
+                startInForeground()
+                val f = intent?.getIntExtra(EXTRA_FREQ, presets.lastFrequency) ?: presets.lastFrequency
+                RadioEngine.receiver.stereoAllowed = !presets.forceMono
+                if (RadioEngine.standby) leaveStandby()
+                if (audioManager.requestAudioFocus(focusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                    RadioEngine.start(f)
+                    RadioEngine.setPaused(false)
+                } else {
+                    Log.w(RadioEngine.TAG, "audio focus refused")
+                    RadioEngine.start(f)
+                    RadioEngine.setPaused(true)
+                }
+                refresh()
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    // ------------------------------------------------------------------ playback
+
+    private fun play() {
+        if (!RadioEngine.isRunning) {
+            // The SDR driver has to be started from an activity.
+            startActivity(Intent(this, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra(MainActivity.EXTRA_AUTOSTART, true))
+            return
+        }
+        if (RadioEngine.standby) leaveStandby()
+        audioManager.requestAudioFocus(focusRequest)
+        RadioEngine.setPaused(false)
+        refresh()
+    }
+
+    private fun pause(abandonFocus: Boolean = true) {
+        RadioEngine.setPaused(true)
+        if (abandonFocus) audioManager.abandonAudioFocusRequest(focusRequest)
+        refresh()
+    }
+
+    private fun step(dir: Int) {
+        if (Scanner.busy) return
+        val cur = RadioEngine.frequencyHz
+        val next = presets.neighbour(cur, dir) ?: clampFm(cur + dir * Presets.STEP)
+        RadioEngine.tune(next)
+        presets.lastFrequency = next
+        refresh()
+    }
+
+    private fun stopRadio() {
+        Scanner.cancel()
+        hideTrafficBanner()
+        RadioEngine.stop()     // closes the connection: the SDR driver releases the dongle
+        audioManager.abandonAudioFocusRequest(taFocusRequest)
+        audioManager.abandonAudioFocusRequest(focusRequest)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    // ------------------------------------------------------------------ TA standby
+
+    /** Another app took the audio for good. */
+    private fun lostToOtherApp() {
+        if (!RadioEngine.isRunning) return
+        val rds = RadioEngine.receiver.rds
+        if (presets.taEnabled && rds.tp && !Scanner.busy) {
+            RadioEngine.standby = true
+            RadioEngine.receiver.rdsOnly = true
+            RadioEngine.setMuted(true)
+            RadioEngine.setPaused(false)
+            toast("Radio muted: TA standby")
+            Log.i(RadioEngine.TAG, "TA standby on ${formatMhz(RadioEngine.frequencyHz)}")
+            refresh()
+        } else {
+            if (presets.taEnabled && !rds.tp) toast("Radio stopped (this station has no traffic info)")
+            stopRadio()
+        }
+    }
+
+    private fun leaveStandby() {
+        if (RadioEngine.taActive) endTa(giveBackFocus = true)
+        RadioEngine.standby = false
+        RadioEngine.receiver.rdsOnly = false
+        RadioEngine.setMuted(false)
+        taSuppressed = false
+    }
+
+    private fun startTa() {
+        val granted = audioManager.requestAudioFocus(taFocusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        if (!granted) { taSuppressed = true; return }
+        RadioEngine.taActive = true
+        RadioEngine.receiver.rdsOnly = false
+        RadioEngine.setMuted(false)
+        showTrafficBanner()
+        Log.i(RadioEngine.TAG, "TA started")
+    }
+
+    private fun endTa(giveBackFocus: Boolean) {
+        RadioEngine.taActive = false
+        RadioEngine.receiver.rdsOnly = true
+        RadioEngine.setMuted(true)
+        hideTrafficBanner()
+        if (giveBackFocus) audioManager.abandonAudioFocusRequest(taFocusRequest)
+        Log.i(RadioEngine.TAG, "TA ended")
+    }
+
+    private fun checkTa() {
+        if (!RadioEngine.standby) return
+        if (!presets.taEnabled || !RadioEngine.isRunning) { stopRadio(); return }
+        val ta = RadioEngine.receiver.rds.ta
+        if (!ta) taSuppressed = false
+        if (ta && !RadioEngine.taActive && !taSuppressed) startTa()
+        else if (!ta && RadioEngine.taActive) endTa(giveBackFocus = true)
+    }
+
+    private fun showTrafficBanner() {
+        val ps = RadioEngine.receiver.rds.ps.trim().ifEmpty { "FM " + formatMhz(RadioEngine.frequencyHz) }
+        val open = PendingIntent.getActivity(this, 1, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val n = Notification.Builder(this, TRAFFIC_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_dialog_alert)
+            .setContentTitle("Traffic: $ps")
+            .setContentText("Traffic announcement - your music will resume afterwards")
+            .setContentIntent(open)
+            .setCategory(Notification.CATEGORY_NAVIGATION)
+            .build()
+        getSystemService(NotificationManager::class.java).notify(TRAFFIC_NOTIF_ID, n)
+    }
+
+    private fun hideTrafficBanner() {
+        getSystemService(NotificationManager::class.java).cancel(TRAFFIC_NOTIF_ID)
+    }
+
+    private fun toast(msg: String) = main.post { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() }
+
+    // ------------------------------------------------------------------ notification / session
+
+    private fun startInForeground() {
+        val n = buildNotification()
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+        } else {
+            startForeground(NOTIF_ID, n)
+        }
+    }
+
+    private fun titleText(): Pair<String, String> {
+        val rds = RadioEngine.receiver.rds
+        val freq = formatMhz(RadioEngine.frequencyHz) + " MHz"
+        val ps = rds.ps.trim()
+        val title = if (ps.isNotEmpty()) "$ps  ($freq)" else "FM $freq"
+        val text = when {
+            RadioEngine.taActive -> "Traffic announcement"
+            RadioEngine.standby -> "TA standby (muted)"
+            else -> rds.rt
+        }
+        return title to text
+    }
+
+    private fun refresh() {
+        checkTa()
+        val st = when {
+            RadioEngine.standby && !RadioEngine.taActive -> PlaybackState.STATE_PAUSED
+            else -> when (RadioEngine.state) {
+                RadioEngine.State.PLAYING -> PlaybackState.STATE_PLAYING
+                RadioEngine.State.PAUSED -> PlaybackState.STATE_PAUSED
+                RadioEngine.State.CONNECTING -> PlaybackState.STATE_CONNECTING
+                RadioEngine.State.ERROR -> PlaybackState.STATE_ERROR
+                RadioEngine.State.STOPPED -> PlaybackState.STATE_STOPPED
+            }
+        }
+        val (title, text) = titleText()
+        if (st != lastState) {
+            session.setPlaybackState(PlaybackState.Builder()
+                .setActions(PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
+                    PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_STOP or
+                    PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS)
+                .setState(st, PlaybackState.PLAYBACK_POSITION_UNKNOWN, 1f)
+                .build())
+            lastState = st
+        }
+        if (title != lastTitle || text != lastText) {
+            session.setMetadata(MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, title)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, text)
+                .putString(MediaMetadata.METADATA_KEY_ALBUM, "CarPi Radio")
+                .build())
+            lastTitle = title; lastText = text
+            if (RadioEngine.isRunning) {
+                getSystemService(NotificationManager::class.java).notify(NOTIF_ID, buildNotification())
+            }
+        }
+        if (RadioEngine.state == RadioEngine.State.STOPPED || RadioEngine.state == RadioEngine.State.ERROR) {
+            if (!RadioEngine.isRunning) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            }
+        }
+    }
+
+    private fun buildNotification(): Notification {
+        val (title, text) = titleText()
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE)
+        return Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setContentIntent(open)
+            .setOngoing(true)
+            .setStyle(Notification.MediaStyle().setMediaSession(session.sessionToken))
+            .build()
+    }
+
+    override fun onDestroy() {
+        synchronized(RadioEngine.listeners) { RadioEngine.listeners.remove(listener) }
+        hideTrafficBanner()
+        RadioEngine.stop()
+        session.isActive = false
+        session.release()
+        super.onDestroy()
+    }
+}

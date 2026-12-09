@@ -1,3 +1,4 @@
+# Gradle / Android Studio
 .gradle/
 build/
 */build/
@@ -7,7 +8,13 @@ local.properties
 captures/
 .externalNativeBuild/
 .cxx/
+.DS_Store
+
+# Build outputs
 *.apk
 *.aab
+
+# Signing keys: keep private keys out, except the fixed debug key the build needs
 *.jks
 *.keystore
+!app/carpi-debug.keystore

@@ -1,0 +1,267 @@
+package io.github.carrisma1978.carpiradio
+
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import android.util.Log
+import io.github.carrisma1978.carpiradio.dsp.FmReceiver
+import java.io.DataInputStream
+import java.io.OutputStream
+import java.net.InetSocketAddress
+import java.net.Socket
+
+/**
+ * Connects to the "SDR driver" app's rtl_tcp server, runs the FM receiver on the
+ * IQ stream and plays the audio. One background thread does everything.
+ */
+object RadioEngine {
+    const val TAG = "CarPiRadio"
+    const val HOST = "127.0.0.1"
+    const val PORT = 1234
+
+    enum class State { STOPPED, CONNECTING, PLAYING, PAUSED, ERROR }
+
+    @Volatile var state = State.STOPPED; private set
+    @Volatile var error: String = ""; private set
+    @Volatile var frequencyHz = 97_700_000; private set
+    @Volatile var tunerName = ""; private set
+    /** Time spent processing / real time (1.0 = can't keep up). */
+    @Volatile var cpuLoad = 0f; private set
+
+    val receiver = FmReceiver()
+    private var thread: Thread? = null
+    private var socket: Socket? = null
+    private var out: OutputStream? = null
+    private val outLock = Any()
+    @Volatile private var running = false
+    @Volatile private var paused = false
+    @Volatile private var duck = false
+    /** Silences the audio without pausing (scan, TA standby). */
+    @Volatile var muted = false; private set
+    /** Set by RadioService: muted and waiting for a traffic announcement. */
+    @Volatile var standby = false
+    /** Set by RadioService: a traffic announcement is playing over another app. */
+    @Volatile var taActive = false
+    /** Set by Scanner while scanning or seeking. */
+    @Volatile var scanning = false
+    /** When set, raw IQ blocks go here instead of the FM receiver (wideband scan). */
+    @Volatile var spectrumSink: ((ByteArray, Int) -> Unit)? = null
+    /** Counts 20 ms IQ blocks received - used to wait for fresh samples after retuning. */
+    @Volatile var blockCount = 0L; private set
+
+    /** Listeners are called on the radio thread - post to the UI thread yourself. */
+    val listeners = mutableListOf<() -> Unit>()
+
+    private fun notifyListeners() {
+        synchronized(listeners) { listeners.toList() }.forEach {
+            try { it() } catch (e: Exception) { Log.w(TAG, "listener", e) }
+        }
+    }
+
+    init {
+        receiver.rds.onChange = { notifyListeners() }
+    }
+
+    val isRunning get() = running
+
+    fun start(freqHz: Int) {
+        if (running) { if (freqHz != frequencyHz) tune(freqHz); return }
+        frequencyHz = freqHz
+        running = true
+        paused = false
+        state = State.CONNECTING
+        error = ""
+        notifyListeners()
+        thread = Thread({ runLoop() }, "CarPiRadio-DSP").apply {
+            priority = Thread.MAX_PRIORITY
+            start()
+        }
+    }
+
+    fun stop() {
+        running = false
+        spectrumSink = null
+        standby = false; taActive = false; muted = false; scanning = false
+        receiver.rdsOnly = false
+        try { socket?.close() } catch (_: Exception) {}
+        thread?.join(2000)
+        thread = null
+        state = State.STOPPED
+        notifyListeners()
+    }
+
+    fun setPaused(p: Boolean) {
+        paused = p
+        if (state == State.PLAYING || state == State.PAUSED) {
+            state = if (p) State.PAUSED else State.PLAYING
+        }
+        notifyListeners()
+    }
+
+    fun setMuted(m: Boolean) {
+        muted = m
+        notifyListeners()
+    }
+
+    /** Tune the hardware directly (no FM offset) - used by the wideband scan. */
+    fun tuneRaw(centreHz: Int) = sendCommand(0x01, centreHz)
+
+    /** Fixed tuner gain in tenths of a dB (scan needs comparable levels), or auto when null. */
+    fun setGain(tenthsDb: Int?) {
+        if (tenthsDb == null) {
+            sendCommand(0x03, 0)
+        } else {
+            sendCommand(0x03, 1)
+            sendCommand(0x04, tenthsDb)
+        }
+    }
+
+    fun setDuck(d: Boolean) {
+        duck = d
+        receiver.volume = if (d) 0.3f else 1.0f
+    }
+
+    fun tune(freqHz: Int) {
+        frequencyHz = freqHz
+        receiver.resetStation()
+        sendCommand(0x01, freqHz - FmReceiver.OFFSET_HZ)
+        notifyListeners()
+    }
+
+    fun mode(): String = when {
+        scanning -> "scan"
+        taActive -> "ta"
+        standby -> "standby"
+        muted -> "muted"
+        paused -> "paused"
+        else -> "play"
+    }
+
+    private fun sendCommand(cmd: Int, value: Int) {
+        synchronized(outLock) {
+            val o = out ?: return
+            try {
+                o.write(byteArrayOf(
+                    cmd.toByte(),
+                    (value ushr 24).toByte(), (value ushr 16).toByte(),
+                    (value ushr 8).toByte(), value.toByte()))
+                o.flush()
+            } catch (e: Exception) {
+                Log.w(TAG, "command $cmd failed: ${e.message}")
+            }
+        }
+    }
+
+    private fun runLoop() {
+        var track: AudioTrack? = null
+        try {
+            // The driver can take a moment to open its port: retry for ~5 s.
+            var s: Socket? = null
+            for (attempt in 1..25) {
+                if (!running) return
+                try {
+                    s = Socket().apply {
+                        tcpNoDelay = true
+                        receiveBufferSize = 1 shl 20
+                        connect(InetSocketAddress(HOST, PORT), 1000)
+                    }
+                    break
+                } catch (e: Exception) {
+                    Thread.sleep(200)
+                }
+            }
+            if (s == null) throw IllegalStateException("Could not connect to the SDR driver on port $PORT")
+            socket = s
+            val input = DataInputStream(s.getInputStream().buffered(1 shl 17))
+            synchronized(outLock) { out = s.getOutputStream() }
+
+            // rtl_tcp header: "RTL0", tuner type, gain count
+            val header = ByteArray(12)
+            input.readFully(header)
+            val magic = String(header, 0, 4, Charsets.US_ASCII)
+            val tunerType = ((header[4].toInt() and 0xFF) shl 24) or ((header[5].toInt() and 0xFF) shl 16) or
+                ((header[6].toInt() and 0xFF) shl 8) or (header[7].toInt() and 0xFF)
+            tunerName = when (tunerType) { 5 -> "R820T"; 6 -> "R828D"; 1 -> "E4000"; else -> "type $tunerType" }
+            Log.i(TAG, "connected: $magic tuner=$tunerName")
+
+            sendCommand(0x02, FmReceiver.IN_RATE)                     // sample rate
+            sendCommand(0x01, frequencyHz - FmReceiver.OFFSET_HZ)     // frequency
+            sendCommand(0x03, 0)                                       // tuner gain: auto
+            sendCommand(0x08, 0)                                       // RTL digital AGC off
+
+            val minBuf = AudioTrack.getMinBufferSize(FmReceiver.AUDIO_RATE,
+                AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
+            track = AudioTrack.Builder()
+                .setAudioAttributes(AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build())
+                .setAudioFormat(AudioFormat.Builder()
+                    .setSampleRate(FmReceiver.AUDIO_RATE)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .build())
+                .setBufferSizeInBytes(maxOf(minBuf * 4, FmReceiver.AUDIO_RATE * 4 / 4)) // >= 250 ms
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+            track.play()
+
+            receiver.resetStation()
+            state = if (paused) State.PAUSED else State.PLAYING
+            notifyListeners()
+
+            // 20 ms of IQ per block
+            val chunk = FmReceiver.IN_RATE / 50 * 2
+            val raw = ByteArray(chunk)
+            val pcm = ShortArray(receiver.outputSizeFor(chunk))
+            var lastLog = System.currentTimeMillis()
+            var busyNs = 0L
+            var blocks = 0
+            var trackPaused = false
+
+            while (running) {
+                input.readFully(raw)
+                val t0 = System.nanoTime()
+                val sink = spectrumSink
+                val n = if (sink != null) { sink(raw, chunk); 0 } else receiver.process(raw, chunk, pcm)
+                busyNs += System.nanoTime() - t0
+                blocks++
+                blockCount++
+
+                if (paused || muted || n == 0) {
+                    if (!trackPaused) { track.pause(); track.flush(); trackPaused = true }
+                } else {
+                    if (trackPaused) { track.play(); trackPaused = false }
+                    track.write(pcm, 0, n)
+                }
+
+                val now = System.currentTimeMillis()
+                if (now - lastLog >= 5000) {
+                    cpuLoad = busyNs / 1e9f / (blocks * 0.02f)
+                    Log.i(TAG, String.format(
+                        "f=%.2f MHz sig=%.1f dB pilot=%.3f stereo=%b rds sync=%b good=%d bad=%d pi=%04X ps='%s' tp=%b ta=%b mode=%s cpu=%.0f%%",
+                        frequencyHz / 1e6, receiver.signalDb, receiver.pilotLevel, receiver.stereo,
+                        receiver.rds.synced, receiver.rds.goodBlocks, receiver.rds.badBlocks,
+                        receiver.rds.pi and 0xFFFF, receiver.rds.ps, receiver.rds.tp, receiver.rds.ta,
+                        mode(), cpuLoad * 100))
+                    busyNs = 0; blocks = 0; lastLog = now
+                    notifyListeners()
+                }
+            }
+        } catch (e: Exception) {
+            if (running) {
+                Log.e(TAG, "radio stopped: ${e.message}", e)
+                error = e.message ?: e.javaClass.simpleName
+                state = State.ERROR
+            }
+        } finally {
+            synchronized(outLock) { out = null }
+            try { socket?.close() } catch (_: Exception) {}
+            socket = null
+            try { track?.stop(); track?.release() } catch (_: Exception) {}
+            running = false
+            if (state != State.ERROR) state = State.STOPPED
+            notifyListeners()
+        }
+    }
+}

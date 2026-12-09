@@ -1,0 +1,134 @@
+package io.github.carrisma1978.carpiradio
+
+import android.content.Context
+
+/**
+ * Presets, settings and the scanned station list, stored in SharedPreferences.
+ * Frequencies in Hz (0 = empty preset).
+ */
+class Presets(context: Context) {
+    private val prefs = context.getSharedPreferences("radio", Context.MODE_PRIVATE)
+
+    companion object {
+        const val COUNT = 12
+        const val PAGE = 6
+        const val FM_MIN = 87_500_000
+        const val FM_MAX = 108_000_000
+        const val STEP = 100_000
+    }
+
+    fun get(i: Int): Int = prefs.getInt("preset$i", 0)
+    fun set(i: Int, hz: Int) = prefs.edit().putInt("preset$i", hz).apply()
+    fun name(i: Int): String = prefs.getString("presetName$i", "") ?: ""
+    fun setName(i: Int, n: String) = prefs.edit().putString("presetName$i", n).apply()
+    fun anySet() = (0 until COUNT).any { get(it) > 0 }
+
+    var lastFrequency: Int
+        get() = prefs.getInt("lastFreq", 97_700_000)
+        set(v) = prefs.edit().putInt("lastFreq", v).apply()
+
+    /** Traffic announcements (RDS TA) on/off. */
+    var taEnabled: Boolean
+        get() = prefs.getBoolean("ta", true)
+        set(v) = prefs.edit().putBoolean("ta", v).apply()
+
+    /** Background transparency 0-100 % (100 = wallpaper fully visible). */
+    var transparency: Int
+        get() = prefs.getInt("transparency", 0)
+        set(v) = prefs.edit().putInt("transparency", v.coerceIn(0, 100)).apply()
+
+    var forceMono: Boolean
+        get() = prefs.getBoolean("mono", false)
+        set(v) = prefs.edit().putBoolean("mono", v).apply()
+
+    /** Noise floor (dB) from the last full scan - makes seek more reliable. NaN = unknown. */
+    var scanFloor: Float
+        get() = prefs.getFloat("scanFloor", Float.NaN)
+        set(v) = prefs.edit().putFloat("scanFloor", v).apply()
+
+    /** Station list from the last full scan. */
+    var stations: List<Scanner.Station>
+        get() = (prefs.getString("stations", "") ?: "").split(";").mapNotNull { e ->
+            val p = e.split("|")
+            if (p.size < 5) null else try {
+                Scanner.Station(p[0].toInt(), p[1].toFloat(), p[2] == "1", p[3] == "1", p[4])
+            } catch (_: Exception) { null }
+        }
+        set(v) = prefs.edit().putString("stations", v.joinToString(";") {
+            "${it.freqHz}|${it.level}|${if (it.stereo) 1 else 0}|${if (it.tp) 1 else 0}|${it.ps.replace("|", " ").replace(";", " ")}"
+        }).apply()
+
+    /** Next (dir=+1) or previous (dir=-1) stored preset after [current]; null if none stored. */
+    fun neighbour(current: Int, dir: Int): Int? {
+        val stored = (0 until COUNT).map { get(it) }.filter { it > 0 }.distinct().sorted()
+        if (stored.isEmpty()) return null
+        return if (dir > 0) stored.firstOrNull { it > current } ?: stored.first()
+        else stored.lastOrNull { it < current } ?: stored.last()
+    }
+
+    // ------------------------------------------------------------------ radio.cfg
+
+    fun exportText(): String = buildString {
+        append("# CarPi Radio settings - plain text, one setting per line.\n")
+        append("# Frequencies in MHz. Preset lines: presetN=frequency,name  (empty = presetN=)\n")
+        append("version=1\n")
+        append("last_frequency=${formatMhz(lastFrequency)}\n")
+        append("ta=${if (taEnabled) 1 else 0}\n")
+        append("transparency=$transparency\n")
+        append("mono=${if (forceMono) 1 else 0}\n")
+        for (i in 0 until COUNT) {
+            val f = this@Presets.get(i)
+            append("preset${i + 1}=")
+            if (f > 0) append(formatMhz(f)).append(',').append(this@Presets.name(i))
+            append('\n')
+        }
+    }
+
+    /** Applies a radio.cfg. Returns the number of settings read. */
+    fun importText(text: String): Int {
+        var n = 0
+        for (raw in text.lines()) {
+            val line = raw.trim()
+            if (line.isEmpty() || line.startsWith("#")) continue
+            val eq = line.indexOf('=')
+            if (eq < 0) continue
+            val key = line.substring(0, eq).trim().lowercase()
+            val value = line.substring(eq + 1).trim()
+            try {
+                when {
+                    key == "last_frequency" -> { lastFrequency = mhzToHz(value); n++ }
+                    key == "ta" -> { taEnabled = value == "1"; n++ }
+                    key == "transparency" -> { transparency = value.toInt(); n++ }
+                    key == "mono" -> { forceMono = value == "1"; n++ }
+                    key.startsWith("preset") -> {
+                        val i = key.removePrefix("preset").toInt() - 1
+                        if (i in 0 until COUNT) {
+                            if (value.isEmpty()) { set(i, 0); setName(i, "") }
+                            else {
+                                val parts = value.split(",", limit = 2)
+                                set(i, mhzToHz(parts[0]))
+                                setName(i, if (parts.size > 1) parts[1].trim() else "")
+                            }
+                            n++
+                        }
+                    }
+                }
+            } catch (_: Exception) { /* skip bad line */ }
+        }
+        return n
+    }
+
+    private fun mhzToHz(s: String): Int {
+        val hz = Math.round(s.trim().toDouble() * 10).toInt() * STEP
+        require(hz in FM_MIN..FM_MAX)
+        return hz
+    }
+}
+
+fun clampFm(hz: Int): Int = when {
+    hz > Presets.FM_MAX -> Presets.FM_MIN
+    hz < Presets.FM_MIN -> Presets.FM_MAX
+    else -> hz
+}
+
+fun formatMhz(hz: Int): String = String.format(java.util.Locale.UK, "%.1f", hz / 1e6)

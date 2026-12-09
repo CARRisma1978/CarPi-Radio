@@ -1,0 +1,4 @@
+# Keep LF line endings in the repo (the user edits in Notepad++ with LF)
+* text=auto eol=lf
+*.keystore binary
+*.pdf binary

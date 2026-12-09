@@ -1,0 +1,559 @@
+package io.github.carrisma1978.carpiradio
+
+import android.Manifest
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.ActivityNotFoundException
+import android.content.ContentValues
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import android.text.TextUtils
+import android.util.Log
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.Switch
+import android.widget.TextView
+import android.widget.Toast
+
+/**
+ * Test screen (the proper car layout comes later - see the layout options step):
+ * frequency, RDS, seek/fine tune, 12 presets on two pages, scan, station list, options, exit.
+ */
+class MainActivity : Activity() {
+
+    companion object {
+        const val EXTRA_AUTOSTART = "autostart"
+        private const val REQ_DRIVER = 1234
+        private const val REQ_NOTIF = 1
+        private const val REQ_IMPORT = 2
+        private val BG = Color.rgb(16, 18, 22)
+        private val BTN = Color.rgb(40, 44, 52)
+        private val AMBER = Color.rgb(255, 196, 0)
+    }
+
+    private lateinit var presets: Presets
+    private lateinit var root: LinearLayout
+    private lateinit var freqView: TextView
+    private lateinit var psView: TextView
+    private lateinit var rtView: TextView
+    private lateinit var statusView: TextView
+    private lateinit var playButton: Button
+    private lateinit var pageButton: Button
+    private val presetButtons = ArrayList<Button>()
+    private var page = 0
+    private var busyText = ""
+    private val main = Handler(Looper.getMainLooper())
+    private val listener: () -> Unit = { main.post { refresh() } }
+    private val ticker = object : Runnable {
+        override fun run() { refresh(); main.postDelayed(this, 1000) }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        presets = Presets(this)
+        setContentView(buildUi())
+        applyTransparency()
+
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
+        }
+        if (!RadioEngine.isRunning) startRadio()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_AUTOSTART, false) && !RadioEngine.isRunning) startRadio()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        synchronized(RadioEngine.listeners) { RadioEngine.listeners.add(listener) }
+        main.post(ticker)
+    }
+
+    override fun onPause() {
+        synchronized(RadioEngine.listeners) { RadioEngine.listeners.remove(listener) }
+        main.removeCallbacks(ticker)
+        super.onPause()
+    }
+
+    /** Home (or Recents) pressed: the radio keeps playing - say so. */
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (RadioEngine.isRunning && RadioEngine.state == RadioEngine.State.PLAYING && !RadioEngine.muted) {
+            Toast.makeText(this, "Radio still playing", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /** Back = radio off and the SDR driver released. */
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() = exitRadio()
+
+    private fun exitRadio() {
+        Scanner.cancel()
+        RadioService.stop(this)
+        finish()
+    }
+
+    // ---------------------------------------------------------------- radio control
+
+    private fun startRadio() {
+        val f = presets.lastFrequency
+        if (RadioEngine.isRunning) { RadioService.start(this, f); return }
+        statusView.text = "Starting SDR driver…"
+        val i = Intent(Intent.ACTION_VIEW).setData(Uri.parse("iqsrc://-a 127.0.0.1 -p ${RadioEngine.PORT} -n 1"))
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(i, REQ_DRIVER)
+        } catch (e: ActivityNotFoundException) {
+            statusView.text = "SDR driver app (marto.rtl_tcp_andro) is not installed"
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        when (requestCode) {
+            REQ_DRIVER -> {
+                if (resultCode == RESULT_OK) {
+                    Log.i(RadioEngine.TAG, "SDR driver started")
+                    RadioService.start(this, presets.lastFrequency)
+                } else {
+                    val msg = data?.getStringExtra("detailed_exception_message")
+                        ?: data?.getStringExtra("marto.rtl_tcp_andro.RtlTcpExceptionId")
+                        ?: "no details"
+                    Log.e(RadioEngine.TAG, "SDR driver failed: $msg")
+                    statusView.text = "SDR driver could not start: $msg\nIs the Nooelec plugged in? Tap Play to retry."
+                }
+            }
+            REQ_IMPORT -> if (resultCode == RESULT_OK) data?.data?.let { importCfg(it) }
+        }
+    }
+
+    private fun tuneTo(hz: Int) {
+        if (Scanner.busy) return
+        val f = clampFm(hz)
+        presets.lastFrequency = f
+        if (RadioEngine.isRunning) RadioEngine.tune(f) else startRadio()
+        refresh()
+    }
+
+    private fun togglePlay() {
+        when {
+            !RadioEngine.isRunning -> startRadio()
+            RadioEngine.standby || RadioEngine.state == RadioEngine.State.PAUSED ->
+                RadioService.start(this, RadioEngine.frequencyHz)
+            else -> RadioEngine.setPaused(true)
+        }
+        refresh()
+    }
+
+    private fun needRadio(): Boolean {
+        if (Scanner.busy) return false
+        if (!RadioEngine.isRunning || RadioEngine.state != RadioEngine.State.PLAYING && RadioEngine.state != RadioEngine.State.PAUSED) {
+            Toast.makeText(this, "Start the radio first", Toast.LENGTH_SHORT).show()
+            return false
+        }
+        return true
+    }
+
+    private fun seek(dir: Int) {
+        if (!needRadio()) return
+        busyText = if (dir > 0) "Seeking up…" else "Seeking down…"
+        refresh()
+        val floor = presets.scanFloor.takeIf { !it.isNaN() }
+        Scanner.seek(dir, floor) { f ->
+            main.post {
+                busyText = ""
+                if (f != null) presets.lastFrequency = f
+                else Toast.makeText(this, "No station found", Toast.LENGTH_SHORT).show()
+                refresh()
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- scan + station list
+
+    private fun startScan() {
+        if (!needRadio()) return
+        val graph = ScanGraphView(this)
+        val phase = TextView(this).apply { setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f) }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            addView(phase)
+            addView(graph, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(300)))
+        }
+        val dlg = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Full band scan")
+            .setView(box)
+            .setNegativeButton("Cancel") { _, _ -> Scanner.cancel() }
+            .setCancelable(false)
+            .create()
+        dlg.show()
+        dlg.window?.setLayout((resources.displayMetrics.widthPixels * 0.95).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+
+        Scanner.fullScan(
+            onUpdate = { main.post { graph.picture = Scanner.picture; phase.text = Scanner.picture.phase } },
+            onDone = { list, floor ->
+                main.post {
+                    dlg.dismiss()
+                    if (list == null) {
+                        Toast.makeText(this, "Scan cancelled", Toast.LENGTH_SHORT).show()
+                    } else {
+                        presets.stations = list
+                        presets.scanFloor = floor
+                        scanFinished(list)
+                    }
+                    refresh()
+                }
+            })
+    }
+
+    private fun scanFinished(list: List<Scanner.Station>) {
+        if (list.isEmpty()) {
+            Toast.makeText(this, "No stations found - check the aerial", Toast.LENGTH_LONG).show()
+            return
+        }
+        val best = list.sortedByDescending { it.level }.take(Presets.COUNT).sortedBy { it.freqHz }
+        val fill = {
+            for (i in 0 until Presets.COUNT) {
+                val s = best.getOrNull(i)
+                presets.set(i, s?.freqHz ?: 0)
+                presets.setName(i, s?.ps ?: "")
+            }
+            Toast.makeText(this, "Presets filled with ${best.size} stations", Toast.LENGTH_SHORT).show()
+            refresh()
+        }
+        if (!presets.anySet()) {
+            fill()
+            showStationList()
+        } else {
+            AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("Found ${list.size} stations")
+                .setMessage("Replace your presets with the ${best.size} strongest stations found?\n\n" +
+                    "No = keep your presets (the station list is still saved).")
+                .setPositiveButton("Replace") { _, _ -> fill(); showStationList() }
+                .setNegativeButton("Keep") { _, _ -> showStationList() }
+                .show()
+        }
+    }
+
+    private fun showStationList() {
+        val list = presets.stations
+        if (list.isEmpty()) {
+            Toast.makeText(this, "No station list yet - tap Scan", Toast.LENGTH_SHORT).show()
+            return
+        }
+        // graph: the last scan picture, or rebuilt from the saved list after a restart
+        val pic = if (Scanner.picture.kind.any { it >= 2 }) Scanner.picture else Scanner.Picture().also { p ->
+            for (s in list) {
+                val ch = Scanner.channelOf(s.freqHz)
+                p.level[ch] = s.level; p.kind[ch] = if (s.stereo) 3 else 2; p.name[ch] = s.ps.ifEmpty { null }
+            }
+        }
+        var dlg: AlertDialog? = null
+        val graph = ScanGraphView(this).apply {
+            picture = pic; tunedHz = currentFreq()
+            onTap = { f -> tuneTo(f); tunedHz = f }
+        }
+        val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        for (s in list.sortedBy { it.freqHz }) {
+            val b = Button(this).apply {
+                isAllCaps = false
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+                typeface = Typeface.MONOSPACE
+                setTextColor(if (s.freqHz == currentFreq()) AMBER else Color.WHITE)
+                background = rounded(BTN)
+                text = String.format("%6s  %-8s  %s%s", formatMhz(s.freqHz), s.ps.ifEmpty { "—" },
+                    if (s.stereo) "stereo" else "mono  ", if (s.tp) "  TP" else "")
+                setOnClickListener { tuneTo(s.freqHz); dlg?.dismiss() }
+            }
+            rows.addView(b, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)).apply { setMargins(0, dp(3), 0, dp(3)) })
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(4), dp(16), dp(4))
+            addView(graph, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(170)))
+            addView(ScrollView(this@MainActivity).apply { addView(rows) },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(230)))
+        }
+        dlg = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Stations (${list.size})  ·  tap to tune")
+            .setView(box)
+            .setNegativeButton("Close", null)
+            .create()
+        dlg.show()
+        dlg.window?.setLayout((resources.displayMetrics.widthPixels * 0.95).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+    }
+
+    // ---------------------------------------------------------------- options
+
+    private fun showOptions() {
+        val pad = dp(16)
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad / 2, pad, 0) }
+        fun label(t: String) = TextView(this).apply { text = t; setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f) }
+
+        val tLabel = label("Background transparency: ${presets.transparency}%")
+        box.addView(tLabel)
+        box.addView(SeekBar(this).apply {
+            max = 100; progress = presets.transparency
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar, v: Int, user: Boolean) {
+                    presets.transparency = v
+                    tLabel.text = "Background transparency: $v%"
+                    applyTransparency()
+                }
+                override fun onStartTrackingTouch(sb: SeekBar) {}
+                override fun onStopTrackingTouch(sb: SeekBar) {}
+            })
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)))
+
+        box.addView(Switch(this).apply {
+            text = "Traffic announcements (TA)"
+            setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            isChecked = presets.taEnabled
+            setOnCheckedChangeListener { _, on -> presets.taEnabled = on }
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)))
+
+        box.addView(Switch(this).apply {
+            text = "Force mono (weak stations)"
+            setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            isChecked = presets.forceMono
+            setOnCheckedChangeListener { _, on ->
+                presets.forceMono = on
+                RadioEngine.receiver.stereoAllowed = !on
+            }
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)))
+
+        box.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(button("Export radio.cfg") { exportCfg() })
+            addView(button("Import radio.cfg") { pickImport() })
+        })
+
+        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Options")
+            .setView(box)
+            .setPositiveButton("Done", null)
+            .show()
+    }
+
+    private fun applyTransparency() {
+        val alpha = 255 * (100 - presets.transparency) / 100
+        root.setBackgroundColor(Color.argb(alpha, Color.red(BG), Color.green(BG), Color.blue(BG)))
+    }
+
+    /** Writes Download/radio.cfg (overwrites the copy this app saved before). */
+    private fun exportCfg() {
+        if (Build.VERSION.SDK_INT < 29) { Toast.makeText(this, "Needs Android 10 or later", Toast.LENGTH_SHORT).show(); return }
+        try {
+            val text = presets.exportText()
+            val resolver = contentResolver
+            val coll = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+            var uri: Uri? = null
+            resolver.query(coll, arrayOf(MediaStore.Downloads._ID),
+                "${MediaStore.Downloads.DISPLAY_NAME}=? AND ${MediaStore.Downloads.RELATIVE_PATH}=?",
+                arrayOf("radio.cfg", Environment.DIRECTORY_DOWNLOADS + "/"), null)?.use { c ->
+                if (c.moveToFirst()) uri = Uri.withAppendedPath(coll, c.getLong(0).toString())
+            }
+            if (uri == null) {
+                uri = resolver.insert(coll, ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, "radio.cfg")
+                    put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                })
+            }
+            val u = uri ?: throw IllegalStateException("could not create the file")
+            resolver.openOutputStream(u, "wt")!!.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+            var name = "radio.cfg"
+            resolver.query(u, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) name = c.getString(0)
+            }
+            Toast.makeText(this, "Saved Download/$name", Toast.LENGTH_LONG).show()
+        } catch (e: Exception) {
+            Log.e(RadioEngine.TAG, "export failed", e)
+            Toast.makeText(this, "Export failed: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun pickImport() {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(i, REQ_IMPORT)
+        } catch (e: ActivityNotFoundException) {
+            Toast.makeText(this, "No file picker available", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun importCfg(uri: Uri) {
+        try {
+            val text = contentResolver.openInputStream(uri)!!.use { it.readBytes().toString(Charsets.UTF_8) }
+            val n = presets.importText(text)
+            RadioEngine.receiver.stereoAllowed = !presets.forceMono
+            applyTransparency()
+            refresh()
+            Toast.makeText(this, "Loaded $n settings", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "Import failed: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    // ---------------------------------------------------------------- UI
+
+    private fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
+
+    private fun rounded(color: Int) = GradientDrawable().apply { setColor(color); cornerRadius = dp(10).toFloat() }
+
+    private fun button(text: String, weight: Float = 1f, onClick: () -> Unit): Button =
+        Button(this).apply {
+            this.text = text
+            isAllCaps = false
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+            setTextColor(Color.WHITE)
+            background = rounded(BTN)
+            layoutParams = LinearLayout.LayoutParams(0, dp(68), weight).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }
+            setOnClickListener { onClick() }
+        }
+
+    private fun row(vararg views: View) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        views.forEach { addView(it) }
+    }
+
+    private fun buildUi(): View {
+        root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(4), dp(12), dp(4))
+        }
+        freqView = TextView(this).apply {
+            setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 56f)
+            typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
+        }
+        psView = TextView(this).apply {
+            setTextColor(AMBER); setTextSize(TypedValue.COMPLEX_UNIT_SP, 30f)
+            typeface = Typeface.MONOSPACE; gravity = Gravity.CENTER
+        }
+        rtView = TextView(this).apply {
+            setTextColor(Color.rgb(200, 200, 200)); setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            gravity = Gravity.CENTER; maxLines = 2; ellipsize = TextUtils.TruncateAt.END
+        }
+        statusView = TextView(this).apply {
+            setTextColor(Color.rgb(130, 140, 150)); setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            gravity = Gravity.CENTER
+        }
+        root.addView(freqView)
+        root.addView(psView)
+        root.addView(rtView)
+        root.addView(statusView)
+
+        root.addView(row(
+            button("◀◀ Seek") { seek(-1) },
+            button("− 0.1") { tuneTo(currentFreq() - Presets.STEP) },
+            button("+ 0.1") { tuneTo(currentFreq() + Presets.STEP) },
+            button("Seek ▶▶") { seek(+1) },
+        ))
+
+        val presetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (slot in 0 until Presets.PAGE) {
+            val b = button("") {
+                val i = page * Presets.PAGE + slot
+                val f = presets.get(i)
+                if (f > 0) tuneTo(f) else Toast.makeText(this, "Long-press to save the current station here", Toast.LENGTH_SHORT).show()
+            }
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            b.setOnLongClickListener {
+                val i = page * Presets.PAGE + slot
+                presets.set(i, currentFreq())
+                presets.setName(i, RadioEngine.receiver.rds.ps.trim())
+                Toast.makeText(this, "Saved to preset ${i + 1}", Toast.LENGTH_SHORT).show()
+                refresh(); true
+            }
+            presetButtons.add(b)
+            presetRow.addView(b)
+        }
+        pageButton = button("") { page = 1 - page; refresh() }.apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            layoutParams = LinearLayout.LayoutParams(0, dp(68), 0.7f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }
+        }
+        presetRow.addView(pageButton)
+        root.addView(presetRow)
+
+        playButton = button("Pause") { togglePlay() }
+        root.addView(row(
+            playButton,
+            button("Scan") { startScan() },
+            button("List") { showStationList() },
+            button("Options") { showOptions() },
+            button("Exit") { exitRadio() },
+        ))
+        refresh()
+        return root
+    }
+
+    private fun currentFreq() = if (RadioEngine.isRunning) RadioEngine.frequencyHz else presets.lastFrequency
+
+    private fun refresh() {
+        if (!::freqView.isInitialized) return
+        val rx = RadioEngine.receiver
+        freqView.text = formatMhz(currentFreq()) + " MHz"
+        psView.text = rx.rds.ps.trim().ifEmpty { " " }
+        rtView.text = rx.rds.rt.ifEmpty { " " }
+        val st = RadioEngine.state
+        statusView.text = when {
+            busyText.isNotEmpty() && Scanner.busy -> busyText
+            st == RadioEngine.State.ERROR -> "Error: ${RadioEngine.error}"
+            st == RadioEngine.State.STOPPED -> "Stopped"
+            st == RadioEngine.State.CONNECTING -> "Connecting to SDR driver…"
+            else -> {
+                val what = when {
+                    RadioEngine.taActive -> "TRAFFIC ANNOUNCEMENT"
+                    RadioEngine.standby -> "TA standby (muted)"
+                    st == RadioEngine.State.PAUSED -> "Paused"
+                    else -> "Playing"
+                }
+                val traffic = when {
+                    !rx.rds.tp -> ""
+                    presets.taEnabled -> "  ·  TP  ·  TA on"
+                    else -> "  ·  TP  ·  TA off"
+                }
+                String.format("%s  ·  %s  ·  RDS %s%s  ·  CPU %.0f%%", what,
+                    if (rx.stereo && rx.stereoAllowed) "Stereo" else "Mono",
+                    if (rx.rds.synced) "✓" else "–", traffic, RadioEngine.cpuLoad * 100)
+            }
+        }
+        playButton.text = if (st == RadioEngine.State.PLAYING && !RadioEngine.standby) "Pause" else "Play"
+        pageButton.text = "Page\n${page + 1}/2"
+        for (slot in presetButtons.indices) {
+            val i = page * Presets.PAGE + slot
+            val f = presets.get(i)
+            val name = presets.name(i)
+            presetButtons[slot].text = when {
+                f == 0 -> "${i + 1}\n—"
+                name.isNotEmpty() -> "$name\n${formatMhz(f)}"
+                else -> "${i + 1}\n${formatMhz(f)}"
+            }
+            presetButtons[slot].setTextColor(if (f == currentFreq() && f > 0) AMBER else Color.WHITE)
+        }
+    }
+}
