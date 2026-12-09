@@ -3,12 +3,14 @@ package io.github.carrisma1978.carpiradio
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.os.Looper
 import android.util.Log
 import io.github.carrisma1978.carpiradio.dsp.FmReceiver
 import java.io.DataInputStream
 import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.concurrent.Executors
 
 /**
  * Connects to the "SDR driver" app's rtl_tcp server, runs the FM receiver on the
@@ -122,6 +124,7 @@ object RadioEngine {
     }
 
     fun tune(freqHz: Int) {
+        Log.i(TAG, "tune ${freqHz / 1e6} MHz")
         frequencyHz = freqHz
         receiver.resetStation()
         sendCommand(0x01, freqHz - FmReceiver.OFFSET_HZ)
@@ -137,7 +140,24 @@ object RadioEngine {
         else -> "play"
     }
 
+    /**
+     * Commands from the UI thread go through this thread: Android forbids network
+     * writes on the main thread (NetworkOnMainThreadException), which made button
+     * tuning fail silently. Other threads (DSP, scanner) still write directly.
+     */
+    private val cmdExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "CarPiRadio-cmd").apply { isDaemon = true }
+    }
+
     private fun sendCommand(cmd: Int, value: Int) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            cmdExecutor.execute { writeCommand(cmd, value) }
+        } else {
+            writeCommand(cmd, value)
+        }
+    }
+
+    private fun writeCommand(cmd: Int, value: Int) {
         synchronized(outLock) {
             val o = out ?: return
             try {
@@ -147,7 +167,7 @@ object RadioEngine {
                     (value ushr 8).toByte(), value.toByte()))
                 o.flush()
             } catch (e: Exception) {
-                Log.w(TAG, "command $cmd failed: ${e.message}")
+                Log.w(TAG, "command $cmd value $value failed", e)
             }
         }
     }

@@ -202,6 +202,7 @@ object Scanner {
     private var wasMuted = false
 
     private fun begin() {
+        Log.i(TAG, "scanner begin (busy)")
         wasMuted = RadioEngine.muted
         RadioEngine.scanning = true
         RadioEngine.setMuted(true)
@@ -211,6 +212,7 @@ object Scanner {
         RadioEngine.scanning = false
         RadioEngine.setMuted(wasMuted)
         busy = false
+        Log.i(TAG, "scanner end (not busy)")
     }
 
     private fun isPeak(lv: FloatArray, i: Int, minDb: Float): Boolean {

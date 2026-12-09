@@ -149,7 +149,11 @@ class MainActivity : Activity() {
     }
 
     private fun tuneTo(hz: Int) {
-        if (Scanner.busy) return
+        Log.i(RadioEngine.TAG, "tuneTo ${hz / 1e6} MHz busy=${Scanner.busy} running=${RadioEngine.isRunning} state=${RadioEngine.state}")
+        if (Scanner.busy) {
+            Toast.makeText(this, "Busy: seek/scan still running", Toast.LENGTH_SHORT).show()
+            return
+        }
         val f = clampFm(hz)
         presets.lastFrequency = f
         if (RadioEngine.isRunning) RadioEngine.tune(f) else startRadio()
@@ -479,6 +483,7 @@ class MainActivity : Activity() {
             val b = button("") {
                 val i = page * Presets.PAGE + slot
                 val f = presets.get(i)
+                Log.i(RadioEngine.TAG, "preset ${i + 1} tapped: stored=${f / 1e6} MHz name='${presets.name(i)}'")
                 if (f > 0) tuneTo(f) else Toast.makeText(this, "Long-press to save the current station here", Toast.LENGTH_SHORT).show()
             }
             b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
@@ -522,6 +527,7 @@ class MainActivity : Activity() {
         val st = RadioEngine.state
         statusView.text = when {
             busyText.isNotEmpty() && Scanner.busy -> busyText
+            Scanner.busy -> "Busy (seek/scan running)"
             st == RadioEngine.State.ERROR -> "Error: ${RadioEngine.error}"
             st == RadioEngine.State.STOPPED -> "Stopped"
             st == RadioEngine.State.CONNECTING -> "Connecting to SDR driver…"
