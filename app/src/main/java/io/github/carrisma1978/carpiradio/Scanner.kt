@@ -175,13 +175,15 @@ object Scanner {
                     RadioEngine.tuneRaw(hz)
                     Thread.sleep(retuneHoldMs())          // old channel's buffered samples
                     val ts = System.currentTimeMillis()
-                    val r = DabNative.scanChannel(hz)
+                    val parts = DabNative.scanChannel(hz).split(";;", limit = 2)
+                    val diag = parts[0]
+                    val r = parts.getOrElse(1) { "" }
                     val took = System.currentTimeMillis() - ts
                     if (cancelled) break
                     if (r.isEmpty()) {
-                        Log.i(TAG, "dab scan %s %.3f: no signal (%d ms)".format(ch, hz / 1e6, took))
+                        Log.i(TAG, "dab scan %s %.3f: no signal (%d ms) [%s]".format(ch, hz / 1e6, took, diag))
                     } else {
-                        Log.i(TAG, "dab scan %s %.3f: %s (%d ms)".format(ch, hz / 1e6, r, took))
+                        Log.i(TAG, "dab scan %s %.3f: %s (%d ms) [%s]".format(ch, hz / 1e6, r, took, diag))
                         found.add("$ch: $r")
                     }
                 }

@@ -21,7 +21,8 @@ object DabNative {
     external fun channelFrequency(name: String): Int
     /** Raw rtl_tcp IQ bytes (2.048 MS/s) for the decoder. */
     external fun push(data: ByteArray, len: Int)
-    /** Checks the channel the tuner is on now (blocking, up to ~20 s). "" = no DAB signal. */
+    /** Checks the channel the tuner is on now (blocking, up to ~20 s).
+     *  Returns "<input diagnostics>;;<result>", result "" = no DAB signal. */
     external fun scanChannel(freqHz: Int): String
     /** Makes a running scanChannel return early. */
     external fun cancel()

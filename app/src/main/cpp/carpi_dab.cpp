@@ -6,7 +6,9 @@
 //
 // Step 2: scanChannel() checks one Band III channel and returns what it found.
 #include <jni.h>
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <chrono>
 #include <cstdio>
 #include <memory>
@@ -36,7 +38,43 @@ public:
     RingBuffer<uint8_t> buf{1u << 23};   // 8 MB = 2 s at 2.048 MS/s
     std::atomic<int> freq{0};
 
-    void push(const uint8_t* data, int len) { buf.putDataIntoBuffer(data, len); }
+    // Diagnostics for the current scan window (reset by clearStats).
+    std::atomic<int64_t> bytes{0}, clipped{0}, firstNs{0}, lastNs{0};
+    std::atomic<double> sumSq{0}, sumI{0}, sumQ{0};
+
+    void clearStats() { totalSamples = 0; bytes = 0; clipped = 0; firstNs = 0; lastNs = 0; sumSq = 0; sumI = 0; sumQ = 0; }
+
+    void push(const uint8_t* data, int len) {
+        int64_t now = duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
+        if (firstNs == 0) firstNs = now; else bytes += len;   // rate counted between pushes
+        lastNs = now;
+        int64_t clip = 0; double sq = 0, si = 0, sq_ = 0;
+        for (int i = 0; i + 1 < len; i += 2) {
+            int a = data[i], b = data[i + 1];
+            if (a == 0 || a == 255 || b == 0 || b == 255) clip++;
+            float x = (a - 127.5f) / 128.0f, y = (b - 127.5f) / 128.0f;
+            sq += x * x + y * y; si += x; sq_ += y;
+        }
+        clipped += clip;
+        totalSamples += len / 2;
+        sumSq = sumSq + sq; sumI = sumI + si; sumQ = sumQ + sq_;
+        buf.putDataIntoBuffer(data, len);
+    }
+
+    // "rate 2048 kS/s rms 0.21 dc 0.01/-0.00 clip 0.00%"
+    std::string stats() {
+        double secs = (lastNs - firstNs) / 1e9;
+        int64_t b = bytes;
+        double n;
+        char out[160];
+        // samples used for level/clip: everything pushed since clearStats
+        n = std::max<double>(1.0, (double)totalSamples);
+        std::snprintf(out, sizeof out, "rate %.0f kS/s rms %.3f dc %.3f/%.3f clip %.2f%%",
+                      secs > 0 ? b / 2 / secs / 1e3 : 0.0, std::sqrt(sumSq / n),
+                      sumI / n, sumQ / n, 100.0 * clipped / n);
+        return out;
+    }
+    std::atomic<int64_t> totalSamples{0};
 
     void setFrequency(int f) override { freq = f; }
     int getFrequency() const override { return freq; }
@@ -162,6 +200,7 @@ std::string scanChannelCore(int freqHz) {
     g_ctl.clear();
     g_input.setFrequency(freqHz);
     g_input.reset();
+    g_input.clearStats();
 
     std::string result;
     {
@@ -189,7 +228,11 @@ std::string scanChannelCore(int freqHz) {
         }
         rx.stop();
     }
-    return result;
+    // Always report the input check, also for "no signal" (Kotlin: before the first ';;').
+    char diag[200];
+    std::snprintf(diag, sizeof diag, "%s sync %d snr %.1f", g_input.stats().c_str(),
+                  g_ctl.signal.load(), g_ctl.snr.load());
+    return std::string(diag) + ";;" + result;
 }
 
 JNI(jstring, scanChannel)(JNIEnv* env, jobject, jint freqHz) {
