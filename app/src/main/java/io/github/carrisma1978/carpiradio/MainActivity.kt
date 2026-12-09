@@ -383,9 +383,10 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             addView(button("Export radio.cfg") { exportCfg() })
             addView(button("Import radio.cfg") { pickImport() })
+            // TEST ONLY: remove once TA standby has been tested (stage 2 test 8).
+            // (button() is sized by weight, so it must sit in a horizontal row.)
+            addView(button("Simulate TA (test)") { simulateTa() })
         })
-        // TEST ONLY: remove once TA standby has been tested (stage 2 test 8)
-        box.addView(button("Simulate TA (test)") { simulateTa() })
 
         AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
             .setTitle("Options")
