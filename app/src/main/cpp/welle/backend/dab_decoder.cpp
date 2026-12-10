@@ -165,9 +165,11 @@ size_t MP2Decoder::DecodeFrame(uint8_t **data) {
 
 	ProcessUntouchedStream(header, body_data, body_bytes);
 
+	// CarPi Radio: ScF-CRC concealment disabled (as in welle.io 2.4). On a weak
+	// signal it muted sub-band groups in ~22% of frames, which sounded "underwater".
 	// check DAB's ScF-CRC and mute erroneous Scale Factors
-	if(ConcealScaleFactorErrors(body_data, body_bytes))
-		observer->AudioError("ScF-CRC");
+	// if(ConcealScaleFactorErrors(body_data, body_bytes))
+	// 	observer->AudioError("ScF-CRC");
 
 	size_t frame_len;
 	mpg_result = mpg123_framebyframe_decode(handle, nullptr, data, &frame_len);
