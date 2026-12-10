@@ -336,5 +336,14 @@ void MP2Decoder::ProcessFormat() {
 	format.bitrate_kbps = info.bitrate;
 	observer->FormatChange(format);
 
-	observer->StartAudio(info.rate, info.mode != MPG123_M_MONO ? 2 : 1, float32);
+	// CarPi Radio: report mpg123's OUTPUT rate, not the frame header's rate. A corrupted
+	// header that passes sync can say 32 kHz; mpg123 still outputs 48 kHz (only 48/24 kHz
+	// are allowed above) and gives no new-format event when the next good frame comes,
+	// so info.rate stayed 32000 and the app resampled 48 kHz audio by 1.5x (10 Dec:
+	// "32 kHz Stereo", audio 150% of real time, buffer overflowing = regular gaps).
+	long out_rate = 0;
+	int out_channels = 0, out_encoding = 0;
+	if(mpg123_getformat(handle, &out_rate, &out_channels, &out_encoding) != MPG123_OK || out_rate <= 0)
+		out_rate = info.rate;
+	observer->StartAudio(out_rate, info.mode != MPG123_M_MONO ? 2 : 1, float32);
 }

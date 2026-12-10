@@ -1,2 +1,3 @@
 98cf7dd6a90e856ea7009667b741ffbe01a1460b Tue Dec 8 23:24:56 2026 +0100
 Local change: backend/dab_decoder.cpp - MP2 ScF-CRC concealment (sub-band muting) disabled, as in welle.io 2.4.
+Local change: backend/dab_decoder.cpp - MP2Decoder::ProcessFormat reports mpg123's output rate (mpg123_getformat) instead of the frame header's rate.
