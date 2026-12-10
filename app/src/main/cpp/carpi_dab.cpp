@@ -230,12 +230,11 @@ public:
     std::atomic<bool> primed{false};
     std::atomic<int> rate{0}, frameErrors{0}, aacErrors{0}, rsErrors{0};
     std::atomic<int64_t> produced{0};     // 48 kHz stereo samples decoded
-    std::atomic<int> underruns{0};
     std::mutex textLock;
     std::string dls, mode;
 
     void clear() {
-        pcm.FlushRingBuffer(); primed = false; produced = 0; underruns = 0; rate = 0; frameErrors = 0; aacErrors = 0; rsErrors = 0;
+        pcm.FlushRingBuffer(); primed = false; produced = 0; rate = 0; frameErrors = 0; aacErrors = 0; rsErrors = 0;
         std::lock_guard<std::mutex> l(textLock); dls.clear(); mode.clear();
         pos = 0; lastL = lastR = 0;
     }
@@ -329,14 +328,15 @@ JNI(jstring, play)(JNIEnv* env, jobject, jint freqHz, jint sid) {
 JNI(void, stopPlay)(JNIEnv*, jobject) { stopPlayCore(); }
 
 // Copies up to out.length samples of 48 kHz stereo audio, scaled by volume.
-// Waits until 300 ms are buffered before the first samples (and after an underrun).
+// Waits until 300 ms are buffered before the first samples only: after that an empty
+// buffer is normal (audio arrives in bursts; the AudioTrack holds the jitter buffer).
 JNI(jint, readAudio)(JNIEnv* env, jobject, jshortArray out, jfloat volume) {
     int avail = g_player.pcm.GetRingBufferReadAvailable();
     if (!g_player.primed) {
         if (avail < 48000 * 2 * 3 / 10) return 0;
         g_player.primed = true;
     }
-    if (avail == 0) { g_player.primed = false; g_player.underruns++; return 0; }
+    if (avail == 0) return 0;
     int n = std::min<int>(avail, env->GetArrayLength(out)) & ~1;
     std::vector<int16_t> tmp(n);
     n = g_player.pcm.getDataFromBuffer(tmp.data(), n) & ~1;
@@ -356,7 +356,7 @@ JNI(jstring, playStatus)(JNIEnv* env, jobject) {
     return env->NewStringUTF((std::string(buf) + dls).c_str());
 }
 
-// Log only: "audio 98% buf 420 ms under 0 | iq 2048 kS/s fill 35 ms drop 0"
+// Log only: "audio 98% buf 420 ms | iq 2048 kS/s fill 35 ms drop 0"
 // audio % = decoded audio per second of wall time since the last call (100% = real time).
 JNI(jstring, audioStats)(JNIEnv* env, jobject) {
     static int64_t lastNs = 0, lastProduced = 0, lastBytes = 0;
@@ -367,8 +367,8 @@ JNI(jstring, audioStats)(JNIEnv* env, jobject) {
     double iqRate = secs > 0 ? (bytes - lastBytes) / 2 / secs / 1e3 : 0;
     lastNs = now; lastProduced = prod; lastBytes = bytes;
     char buf[200];
-    std::snprintf(buf, sizeof buf, "audio %.0f%% buf %d ms under %d | iq %.0f kS/s fill %d ms drop %lld",
-                  audioPct, g_player.pcm.GetRingBufferReadAvailable() / 96, g_player.underruns.load(),
+    std::snprintf(buf, sizeof buf, "audio %.0f%% buf %d ms | iq %.0f kS/s fill %d ms drop %lld",
+                  audioPct, g_player.pcm.GetRingBufferReadAvailable() / 96,
                   iqRate, g_input.buf.GetRingBufferReadAvailable() / 4096, (long long)g_input.dropped.load());
     return env->NewStringUTF(buf);
 }

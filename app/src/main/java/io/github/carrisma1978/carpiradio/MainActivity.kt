@@ -273,8 +273,14 @@ class MainActivity : Activity() {
                     dlg.dismiss()
                     if (list == null) Toast.makeText(this, "DAB scan cancelled", Toast.LENGTH_SHORT).show()
                     else {
-                        presets.dabStations = list
-                        Toast.makeText(this, "DAB scan: ${list.size} stations found", Toast.LENGTH_LONG).show()
+                        // A weak scan must not lose stations found before: merge by channel + SId,
+                        // the new scan's name wins.
+                        val merged = LinkedHashMap<String, DabStation>()
+                        for (s in presets.dabStations + list) merged["${s.channel}|${s.sid}"] = s
+                        val all = merged.values.sortedBy { it.name.lowercase() }
+                        presets.dabStations = all
+                        Log.i(RadioEngine.TAG, "dab list: ${list.size} found, ${all.size} in list")
+                        Toast.makeText(this, "DAB scan: ${list.size} found, ${all.size} in list", Toast.LENGTH_LONG).show()
                         showDab()
                     }
                     refresh()

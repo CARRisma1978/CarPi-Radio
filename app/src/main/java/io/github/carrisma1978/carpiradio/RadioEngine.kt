@@ -343,9 +343,9 @@ object RadioEngine {
                 if (now - lastLog >= 5000) {
                     cpuLoad = busyNs / 1e9f / (blocks * 0.02f)
                     val ds = dabStation
-                    if (ds != null) Log.i(TAG, "dab %s %s %s: %s mode=%s cpu=%.0f%% | %s".format(
+                    if (ds != null) Log.i(TAG, "dab %s %s %s: %s mode=%s cpu=%.0f%% | %s | track under %d".format(
                         ds.channel, Integer.toHexString(ds.sid), ds.name, DabNative.playStatus(), mode(),
-                        cpuLoad * 100, DabNative.audioStats()))
+                        cpuLoad * 100, DabNative.audioStats(), track.underrunCount))
                     else Log.i(TAG, String.format(
                         "f=%.2f MHz sig=%.1f dB pilot=%.3f stereo=%b rds sync=%b good=%d bad=%d pi=%04X ps='%s' tp=%b ta=%b mode=%s cpu=%.0f%%",
                         frequencyHz / 1e6, receiver.signalDb, receiver.pilotLevel, receiver.stereo,
