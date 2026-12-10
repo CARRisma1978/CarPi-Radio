@@ -271,28 +271,40 @@ object Scanner {
      * almost nothing clips, or up while the level is very low, but never back up
      * after stepping down. welle.io does the same with its software AGC.
      */
+    /**
+     * Manual tuner gain for DAB, aiming at the level welle.io's software AGC uses:
+     * complex rms 0.25-0.40 of full scale with at most 0.1% of samples clipped.
+     * (Build 23/24 played at rms ~0.17 and sounded "underwater"; welle.io was clean.)
+     */
     private fun dabSetGain(ch: String) {
         var idx = dabGainIdx
         var wentDown = false
         val start = idx
         var rms = 0f; var clip = 0f
         var settled = false
-        for (step in 0 until 8) {
+        val last = R820T_GAINS.size - 1
+        for (step in 0 until 10) {
             if (cancelled) return
             RadioEngine.setGain(R820T_GAINS[idx])
             Thread.sleep(retuneHoldMs())
             val m = DabNative.measure(150)
             rms = m[0]; clip = m[1]
-            if (clip > 0.002f && idx > 0) {
+            if (clip > 0.001f && idx > 0) {
                 idx = maxOf(0, idx - if (clip > 0.05f) 4 else 1); wentDown = true
-            } else if (rms < 0.08f && !wentDown && idx < R820T_GAINS.size - 1) {
-                idx = minOf(R820T_GAINS.size - 1, idx + 2)
+            } else if (rms > 0.40f && idx > 0) {
+                idx--; wentDown = true
+            } else if (rms < 0.25f && !wentDown && idx < last) {
+                // jump towards rms 0.30 in one go (gain table in tenths of a dB)
+                val want = R820T_GAINS[idx] + 200 * Math.log10(0.30 / maxOf(rms, 0.01f))
+                var next = idx + 1
+                while (next < last && R820T_GAINS[next + 1] <= want) next++
+                idx = next
             } else { settled = true; break }
         }
         dabGainIdx = idx
         if (!settled) { RadioEngine.setGain(R820T_GAINS[idx]); Thread.sleep(retuneHoldMs()) }
-        Log.i(TAG, "dab gain %s: %.1f -> %.1f dB, rms %.3f clip %.2f%%".format(
-            ch, R820T_GAINS[start] / 10f, R820T_GAINS[idx] / 10f, rms, clip * 100))
+        Log.i(TAG, "dab gain %s: %.1f -> %.1f dB, rms %.3f clip %.2f%%%s".format(
+            ch, R820T_GAINS[start] / 10f, R820T_GAINS[idx] / 10f, rms, clip * 100, if (settled) "" else " (not settled)"))
     }
 
     // ------------------------------------------------------------------ seek
