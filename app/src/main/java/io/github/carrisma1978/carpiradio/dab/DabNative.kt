@@ -31,6 +31,8 @@ object DabNative {
      *  Returns "" on success, otherwise the reason. Feed IQ with push() meanwhile. */
     external fun play(freqHz: Int, sid: Int): String
     external fun stopPlay()
+    /** TEST: each DAB play writes dab.mp2 (raw subchannel) and dab.wav (first 30 s decoded) here. */
+    external fun setDumpDir(dir: String)
     /** Up to out.size samples of 48 kHz interleaved stereo, scaled by [volume]; 0 = none yet. */
     external fun readAudio(out: ShortArray, volume: Float): Int
     /** "<mode> <rate> Hz|frame f aac a rs r|snr s|<dynamic label>" */

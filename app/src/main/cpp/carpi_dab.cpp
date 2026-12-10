@@ -233,7 +233,47 @@ public:
     std::mutex textLock;
     std::string dls, mode;
 
+    // TEST: the first 30 s of decoded audio go to <dumpDir>/dab.wav (48 kHz stereo).
+    std::string wavPath;
+    FILE* wav = nullptr;
+    int64_t wavBytes = 0;
+    static constexpr int64_t WAV_MAX = 48000LL * 4 * 30;
+
+    void openWav(const std::string& path) {
+        closeWav();
+        wavPath = path;
+        wav = std::fopen(path.c_str(), "wb");
+        wavBytes = 0;
+        if (wav) writeWavHeader();
+    }
+    void closeWav() {
+        if (!wav) return;
+        std::fseek(wav, 0, SEEK_SET);
+        writeWavHeader();
+        std::fclose(wav);
+        wav = nullptr;
+    }
+    void writeWavHeader() {
+        auto u32 = [&](uint32_t v) { std::fwrite(&v, 4, 1, wav); };
+        auto u16 = [&](uint16_t v) { std::fwrite(&v, 2, 1, wav); };
+        std::fwrite("RIFF", 1, 4, wav); u32((uint32_t)(36 + wavBytes));
+        std::fwrite("WAVEfmt ", 1, 8, wav); u32(16); u16(1); u16(2); u32(48000); u32(48000 * 4); u16(4); u16(16);
+        std::fwrite("data", 1, 4, wav); u32((uint32_t)wavBytes);
+        std::fseek(wav, 0, SEEK_END);
+    }
+    void store(const int16_t* d, size_t n) {
+        produced += n;
+        pcm.putDataIntoBuffer(d, (int32_t)n);
+        if (wav && wavBytes < WAV_MAX) {
+            size_t bytes = std::min<int64_t>(n * 2, WAV_MAX - wavBytes) & ~(size_t)3;
+            std::fwrite(d, 1, bytes, wav);
+            wavBytes += bytes;
+            if (wavBytes >= WAV_MAX) closeWav();
+        }
+    }
+
     void clear() {
+        closeWav();
         pcm.FlushRingBuffer(); primed = false; produced = 0; rate = 0; frameErrors = 0; aacErrors = 0; rsErrors = 0;
         std::lock_guard<std::mutex> l(textLock); dls.clear(); mode.clear();
         pos = 0; lastL = lastR = 0;
@@ -241,11 +281,7 @@ public:
 
     void onNewAudio(std::vector<int16_t>&& a, int sr, const std::string& m) override {
         if (rate != sr) { rate = sr; std::lock_guard<std::mutex> l(textLock); mode = m; }
-        if (sr == 48000 || sr <= 0) {
-            produced += a.size();
-            pcm.putDataIntoBuffer(a.data(), (int32_t)a.size());
-            return;
-        }
+        if (sr == 48000 || sr <= 0) { store(a.data(), a.size()); return; }
         // Linear interpolation to 48 kHz.
         size_t frames = a.size() / 2;
         double step = sr / 48000.0;
@@ -262,8 +298,7 @@ public:
         }
         pos -= frames;
         if (frames) { lastL = a[2 * (frames - 1)]; lastR = a[2 * (frames - 1) + 1]; }
-        produced += out.size();
-        pcm.putDataIntoBuffer(out.data(), (int32_t)out.size());
+        store(out.data(), out.size());
     }
     void onFrameErrors(int e) override { frameErrors = e; }
     void onRsErrors(bool, int n) override { rsErrors = n; }
@@ -280,6 +315,7 @@ private:
 };
 
 static Player g_player;
+static std::string g_dumpDir;
 static std::unique_ptr<RadioReceiver> g_rx;
 static std::mutex g_playLock;
 
@@ -314,7 +350,13 @@ std::string playCore(int freqHz, uint32_t sid) {
         g_rx->stop(); g_rx.reset();
         return why;
     }
-    if (!g_rx->playSingleProgramme(g_player, "", found)) {
+    // TEST: raw MP2 / AAC subchannel to <dumpDir>/dab.mp2, decoded audio to dab.wav
+    std::string dump;
+    if (!g_dumpDir.empty()) {
+        g_player.openWav(g_dumpDir + "/dab.wav");
+        dump = g_dumpDir + "/dab.mp2";
+    }
+    if (!g_rx->playSingleProgramme(g_player, dump, found)) {
         g_rx->stop(); g_rx.reset();
         return "no audio subchannel";
     }
@@ -326,6 +368,12 @@ JNI(jstring, play)(JNIEnv* env, jobject, jint freqHz, jint sid) {
 }
 
 JNI(void, stopPlay)(JNIEnv*, jobject) { stopPlayCore(); }
+
+JNI(void, setDumpDir)(JNIEnv* env, jobject, jstring dir) {
+    const char* c = env->GetStringUTFChars(dir, nullptr);
+    g_dumpDir = c;
+    env->ReleaseStringUTFChars(dir, c);
+}
 
 // Copies up to out.length samples of 48 kHz stereo audio, scaled by volume.
 // Waits until 300 ms are buffered before the first samples only: after that an empty

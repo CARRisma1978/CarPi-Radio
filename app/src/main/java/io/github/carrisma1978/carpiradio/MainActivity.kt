@@ -70,6 +70,10 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         presets = Presets(this)
         io.github.carrisma1978.carpiradio.dab.DabNative.logStatus()
+        if (io.github.carrisma1978.carpiradio.dab.DabNative.loaded) getExternalFilesDir(null)?.let {
+            io.github.carrisma1978.carpiradio.dab.DabNative.setDumpDir(it.absolutePath)          // TEST
+            Log.i(RadioEngine.TAG, "DAB dump dir ${it.absolutePath}")
+        }
         setContentView(buildUi())
         applyTransparency()
 
