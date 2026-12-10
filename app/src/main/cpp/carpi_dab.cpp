@@ -330,15 +330,18 @@ private:
     int16_t lastL = 0, lastR = 0;
 };
 
-// Receiver options as in the welle.io 2.4 app on the Pi (user's settings 10 Dec):
-// FFT window "Earliest Peak With Binning", coarse corrector on (CorrelatePRS), no TII.
-// The vendored backend defaults to ThresholdBeforePeak, which sounded "underwater".
+// Receiver options. FFT window "Earliest Peak With Binning", coarse corrector on
+// (CorrelatePRS), no TII, as in the welle.io 2.4 app on the Pi (user's settings 10 Dec);
+// the FFT placement made no measurable difference offline.
 static RadioReceiverOptions dabOptions() {
     RadioReceiverOptions o;
     o.fftPlacementMethod = FFTPlacementMethod::EarliestPeakWithBinning;
     o.disableCoarseCorrector = false;
     o.freqsyncMethod = FreqsyncMethod::CorrelatePRS;
     o.decodeTII = false;
+    // Offline test on the build 27 IQ capture (Heart London, 12C): FIB CRC failures
+    // 14% with differential demodulation, 7-8% with coherent (any FFT placement).
+    o.demodulationMethod = DemodulationMethod::Coherent;
     return o;
 }
 
