@@ -462,8 +462,17 @@ class MainActivity : Activity() {
             .show()
     }
 
+    /** True while the background is forced opaque for DAB (see applyTransparency). */
+    private var bgOpaqueForDab = false
+
+    /**
+     * Background alpha from the transparency option, but always opaque while DAB plays:
+     * the wallpaper showing through made the HDMI screen interfere with DAB
+     * (10 Dec: FIB errors 13-30% with the wallpaper visible, 2-5% opaque, 0-1% screen off).
+     */
     private fun applyTransparency() {
-        val alpha = 255 * (100 - presets.transparency) / 100
+        bgOpaqueForDab = RadioEngine.dabStation != null
+        val alpha = if (bgOpaqueForDab) 255 else 255 * (100 - presets.transparency) / 100
         root.setBackgroundColor(Color.argb(alpha, Color.red(BG), Color.green(BG), Color.blue(BG)))
     }
 
@@ -623,6 +632,7 @@ class MainActivity : Activity() {
         if (!::freqView.isInitialized) return
         val rx = RadioEngine.receiver
         val dab = RadioEngine.dabStation
+        if ((dab != null) != bgOpaqueForDab) applyTransparency()
         // DAB status: "<mode> <rate> Hz|frame f aac a rs r|snr s|<dynamic label>"
         val ds = if (dab != null) DabNative.playStatus().split("|", limit = 4) else emptyList()
         if (dab != null) {
