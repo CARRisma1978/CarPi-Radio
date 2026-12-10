@@ -454,6 +454,26 @@ JNI(jstring, captureIq)(JNIEnv* env, jobject, jint ms) {
     return env->NewStringUTF(captureCore(ms).c_str());
 }
 
+// TEST (gain sweep): measures the IQ level and decoder quality for ms milliseconds
+// while playing, without disturbing the IQ ring buffer.
+// "rms 0.301 clip 0.03% fib 560/70 (11.1% bad) snr 6.9"
+JNI(jstring, sweepPoint)(JNIEnv* env, jobject, jint ms) {
+    g_input.clearStats();
+    int ok0 = g_ctl.fibOk, bad0 = g_ctl.fibBad;
+    double snrSum = 0; int snrN = 0;
+    for (int t = 0; t < ms; t += 100) {
+        std::this_thread::sleep_for(milliseconds(100));
+        snrSum += g_ctl.snr.load(); snrN++;
+    }
+    int ok = g_ctl.fibOk - ok0, bad = g_ctl.fibBad - bad0;
+    double n = std::max<double>(1.0, (double)g_input.totalSamples.load());
+    char out[160];
+    std::snprintf(out, sizeof out, "rms %.3f clip %.2f%% fib %d/%d (%.1f%% bad) snr %.1f",
+                  std::sqrt(g_input.sumSq.load() / n), 100.0 * g_input.clipped.load() / n,
+                  ok, bad, 100.0 * bad / std::max(1, ok + bad), snrN ? snrSum / snrN : 0.0);
+    return env->NewStringUTF(out);
+}
+
 JNI(void, setDumpDir)(JNIEnv* env, jobject, jstring dir) {
     const char* c = env->GetStringUTFChars(dir, nullptr);
     g_dumpDir = c;

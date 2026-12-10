@@ -35,6 +35,8 @@ object DabNative {
     external fun setDumpDir(dir: String)
     /** TEST: records [ms] of raw IQ to dab.iq and returns the average spectrum (32 bins of 64 kHz). */
     external fun captureIq(ms: Int): String
+    /** TEST: IQ level + FIB errors + SNR over [ms] while playing (gain sweep). */
+    external fun sweepPoint(ms: Int): String
     /** Up to out.size samples of 48 kHz interleaved stereo, scaled by [volume]; 0 = none yet. */
     external fun readAudio(out: ShortArray, volume: Float): Int
     /** "<mode> <rate> Hz|frame f aac a rs r|snr s|<dynamic label>" */

@@ -245,11 +245,8 @@ object Scanner {
                     val t0 = System.currentTimeMillis()
                     err = DabNative.play(st.freqHz, st.sid).ifEmpty { null }
                     Log.i(TAG, "dab play ${st.name}: ${err ?: "started"} (${System.currentTimeMillis() - t0} ms)")
-                    if (err == null) {        // TEST: 2.5 s of raw IQ + spectrum
-                        Thread.sleep(2000)
-                        if (RadioEngine.dabStation == st)
-                            Log.i(TAG, "dab spectrum ${st.channel}: ${DabNative.captureIq(2500)}")
-                    }
+                    if (err == null) dabGainSweep(st)     // TEST
+
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "dab play failed", e)
@@ -310,6 +307,26 @@ object Scanner {
         if (!settled) { RadioEngine.setGain(R820T_GAINS[idx]); Thread.sleep(retuneHoldMs()) }
         Log.i(TAG, "dab gain %s: %.1f -> %.1f dB, rms %.3f clip %.2f%%%s".format(
             ch, R820T_GAINS[start] / 10f, R820T_GAINS[idx] / 10f, rms, clip * 100, if (settled) "" else " (not settled)"))
+    }
+
+    /**
+     * TEST (build 30): welle.io at a manual 32.8 dB showed SNR > 15 dB (5 bars) while
+     * we get 6-8 at the same gain. Holds each gain for 5 s while playing and logs the
+     * IQ level, FIB errors and SNR, then goes back to the normal gain.
+     */
+    private fun dabGainSweep(st: DabStation) {
+        Thread.sleep(3000)
+        for (g in intArrayOf(229, 280, 328, 364, 386, 402, 421, 434, 445, 496)) {
+            if (RadioEngine.dabStation != st) return
+            RadioEngine.setGain(g)
+            Thread.sleep(1500)
+            if (RadioEngine.dabStation != st) return
+            Log.i(TAG, "dab sweep %s %.1f dB: %s".format(st.channel, g / 10f, DabNative.sweepPoint(5000)))
+        }
+        if (RadioEngine.dabStation == st) {
+            RadioEngine.setGain(R820T_GAINS[dabGainIdx])
+            Log.i(TAG, "dab sweep done, back to %.1f dB".format(R820T_GAINS[dabGainIdx] / 10f))
+        }
     }
 
     // ------------------------------------------------------------------ seek
