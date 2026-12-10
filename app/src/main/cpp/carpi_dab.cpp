@@ -62,6 +62,22 @@ public:
         int32_t room = buf.GetRingBufferWriteAvailable();
         if (len > room) dropped += len - room;     // decoder too slow: IQ lost
         buf.putDataIntoBuffer(data, len);
+        if (capActive) {
+            std::lock_guard<std::mutex> l(capLock);
+            size_t take = std::min<size_t>(len, capWant - cap.size());
+            cap.insert(cap.end(), data, data + take);
+            if (cap.size() >= capWant) capActive = false;
+        }
+    }
+
+    // TEST: raw IQ capture (u8 pairs as received from rtl_tcp)
+    std::atomic<bool> capActive{false};
+    std::mutex capLock;
+    std::vector<uint8_t> cap;
+    size_t capWant = 0;
+    void startCapture(size_t bytes) {
+        std::lock_guard<std::mutex> l(capLock);
+        cap.clear(); cap.reserve(bytes); capWant = bytes; capActive = true;
     }
 
     // "rate 2048 kS/s rms 0.21 dc 0.01/-0.00 clip 0.00%"
@@ -380,6 +396,60 @@ JNI(jstring, play)(JNIEnv* env, jobject, jint freqHz, jint sid) {
 }
 
 JNI(void, stopPlay)(JNIEnv*, jobject) { stopPlayCore(); }
+
+// TEST: records `ms` of raw IQ to <dumpDir>/dab.iq (u8 I/Q pairs, 2.048 MS/s) and
+// returns the average spectrum: 32 bins of 64 kHz from -1024 to +1024 kHz,
+// in dB relative to the median of the 24 middle bins (the DAB block is +-768 kHz).
+std::string captureCore(int ms) {
+    size_t want = (size_t)2048000 * 2 * ms / 1000;
+    g_input.startCapture(want);
+    waitFor([] { return !g_input.capActive.load(); }, ms + 3000);
+    std::vector<uint8_t> d;
+    { std::lock_guard<std::mutex> l(g_input.capLock); d.swap(g_input.cap); g_input.capActive = false; }
+    if (d.size() < 2 * 1024 * 8) return "capture failed";
+    if (!g_dumpDir.empty()) {
+        FILE* f = std::fopen((g_dumpDir + "/dab.iq").c_str(), "wb");
+        if (f) { std::fwrite(d.data(), 1, d.size(), f); std::fclose(f); }
+    }
+    const int N = 1024;
+    fft::kiss_fft_cfg cfg = fft::kiss_fft_alloc(N, 0, nullptr, nullptr);
+    std::vector<fft::kiss_fft_cpx> in(N), out(N);
+    std::vector<double> pw(N, 0.0), win(N);
+    for (int i = 0; i < N; i++) win[i] = 0.5 - 0.5 * std::cos(2 * M_PI * i / N);
+    int blocks = 0;
+    for (size_t off = 0; off + 2 * N <= d.size(); off += 2 * N, blocks++) {
+        for (int i = 0; i < N; i++) {
+            in[i].r = (float)((d[off + 2 * i] - 127.5) / 128.0 * win[i]);
+            in[i].i = (float)((d[off + 2 * i + 1] - 127.5) / 128.0 * win[i]);
+        }
+        fft::kiss_fft(cfg, in.data(), out.data());
+        for (int i = 0; i < N; i++) pw[i] += (double)out[i].r * out[i].r + (double)out[i].i * out[i].i;
+    }
+    kiss_fft_free(cfg);
+    // bins: FFT index k -> frequency (k < N/2 ? k : k - N) * 2000 Hz
+    double bin[32] = {0};
+    for (int k = 0; k < N; k++) {
+        int f = k < N / 2 ? k : k - N;            // -512..511
+        int b = (f + 512) / 32;                    // 0..31, 32 FFT bins = 64 kHz each
+        if (f >= -2 && f <= 2) continue;           // skip the DC spike
+        bin[b] += pw[k];
+    }
+    std::vector<double> mid(bin + 4, bin + 28);
+    std::sort(mid.begin(), mid.end());
+    double ref = mid[mid.size() / 2] > 0 ? mid[mid.size() / 2] : 1;
+    std::string r = "blocks " + std::to_string(blocks) + " dB:";
+    char t[16];
+    for (int b = 0; b < 32; b++) {
+        std::snprintf(t, sizeof t, " %.0f", 10 * std::log10(std::max(bin[b], 1e-12) / ref));
+        r += t;
+        if (b == 3 || b == 27) r += " |";
+    }
+    return r;
+}
+
+JNI(jstring, captureIq)(JNIEnv* env, jobject, jint ms) {
+    return env->NewStringUTF(captureCore(ms).c_str());
+}
 
 JNI(void, setDumpDir)(JNIEnv* env, jobject, jstring dir) {
     const char* c = env->GetStringUTFChars(dir, nullptr);

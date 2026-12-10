@@ -245,6 +245,11 @@ object Scanner {
                     val t0 = System.currentTimeMillis()
                     err = DabNative.play(st.freqHz, st.sid).ifEmpty { null }
                     Log.i(TAG, "dab play ${st.name}: ${err ?: "started"} (${System.currentTimeMillis() - t0} ms)")
+                    if (err == null) {        // TEST: 2.5 s of raw IQ + spectrum
+                        Thread.sleep(2000)
+                        if (RadioEngine.dabStation == st)
+                            Log.i(TAG, "dab spectrum ${st.channel}: ${DabNative.captureIq(2500)}")
+                    }
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "dab play failed", e)
