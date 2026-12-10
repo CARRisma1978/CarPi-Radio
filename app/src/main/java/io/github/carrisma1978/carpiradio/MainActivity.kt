@@ -73,6 +73,7 @@ class MainActivity : Activity() {
         // test: DabNative.setDumpDir(getExternalFilesDir(null)!!.absolutePath)
         setContentView(buildUi())
         applyBackground()
+        applyFullScreen()
 
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -90,6 +91,11 @@ class MainActivity : Activity() {
         super.onResume()
         synchronized(RadioEngine.listeners) { RadioEngine.listeners.add(listener) }
         main.post(ticker)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) applyFullScreen()      // bars can come back after dialogs / other apps
     }
 
     override fun onPause() {
@@ -459,6 +465,13 @@ class MainActivity : Activity() {
             }
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)))
 
+        box.addView(Switch(this).apply {
+            text = "Full screen (swipe up from the bottom for the taskbar)"
+            setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            isChecked = presets.fullScreen
+            setOnCheckedChangeListener { _, on -> presets.fullScreen = on; applyFullScreen() }
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)))
+
         box.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(button("Export radio.cfg") { exportCfg() })
@@ -480,6 +493,30 @@ class MainActivity : Activity() {
     private fun applyBackground() {
         val c = presets.background
         root.setBackgroundColor(Color.rgb(c shr 16 and 0xFF, c shr 8 and 0xFF, c and 0xFF))
+    }
+
+    /**
+     * Full screen option: hides the status bar and the taskbar / navigation bar. The taskbar
+     * draws rounded corners over the bottom of every app (10 Dec), so this squares them off.
+     * A swipe up from the bottom shows the bars for a few seconds.
+     */
+    @Suppress("DEPRECATION")
+    private fun applyFullScreen() {
+        val on = presets.fullScreen
+        if (Build.VERSION.SDK_INT >= 30) {
+            val c = window.insetsController ?: return
+            if (on) {
+                c.systemBarsBehavior = android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                c.hide(android.view.WindowInsets.Type.systemBars())
+            } else {
+                c.show(android.view.WindowInsets.Type.systemBars())
+            }
+        } else {
+            window.decorView.systemUiVisibility = if (on)
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+            else 0
+        }
     }
 
     /** Writes Download/radio.cfg (overwrites the copy this app saved before). */
@@ -531,6 +568,7 @@ class MainActivity : Activity() {
             val n = presets.importText(text)
             RadioEngine.receiver.stereoAllowed = !presets.forceMono
             applyBackground()
+            applyFullScreen()
             refresh()
             Toast.makeText(this, "Loaded $n settings", Toast.LENGTH_SHORT).show()
         } catch (e: Exception) {

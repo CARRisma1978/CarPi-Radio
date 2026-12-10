@@ -47,6 +47,11 @@ class Presets(context: Context) {
         get() = prefs.getInt("background", DEFAULT_BACKGROUND)
         set(v) = prefs.edit().putInt("background", v and 0xFFFFFF).apply()
 
+    /** Hide the status bar and the taskbar / navigation bar (swipe up from the bottom to show them). */
+    var fullScreen: Boolean
+        get() = prefs.getBoolean("fullScreen", false)
+        set(v) = prefs.edit().putBoolean("fullScreen", v).apply()
+
     var forceMono: Boolean
         get() = prefs.getBoolean("mono", false)
         set(v) = prefs.edit().putBoolean("mono", v).apply()
@@ -92,6 +97,7 @@ class Presets(context: Context) {
         append("ta=${if (taEnabled) 1 else 0}\n")
         append("background=#%06X\n".format(background))
         append("mono=${if (forceMono) 1 else 0}\n")
+        append("fullscreen=${if (fullScreen) 1 else 0}\n")
         for (i in 0 until COUNT) {
             val f = this@Presets.get(i)
             append("preset${i + 1}=")
@@ -116,6 +122,7 @@ class Presets(context: Context) {
                     key == "ta" -> { taEnabled = value == "1"; n++ }
                     key == "background" -> { background = value.removePrefix("#").toInt(16); n++ }
                     key == "mono" -> { forceMono = value == "1"; n++ }
+                    key == "fullscreen" -> { fullScreen = value == "1"; n++ }
                     key.startsWith("preset") -> {
                         val i = key.removePrefix("preset").toInt() - 1
                         if (i in 0 until COUNT) {
