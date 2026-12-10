@@ -314,6 +314,18 @@ private:
     int16_t lastL = 0, lastR = 0;
 };
 
+// Receiver options as in the welle.io 2.4 app on the Pi (user's settings 10 Dec):
+// FFT window "Earliest Peak With Binning", coarse corrector on (CorrelatePRS), no TII.
+// The vendored backend defaults to ThresholdBeforePeak, which sounded "underwater".
+static RadioReceiverOptions dabOptions() {
+    RadioReceiverOptions o;
+    o.fftPlacementMethod = FFTPlacementMethod::EarliestPeakWithBinning;
+    o.disableCoarseCorrector = false;
+    o.freqsyncMethod = FreqsyncMethod::CorrelatePRS;
+    o.decodeTII = false;
+    return o;
+}
+
 static Player g_player;
 static std::string g_dumpDir;
 static std::unique_ptr<RadioReceiver> g_rx;
@@ -335,7 +347,7 @@ std::string playCore(int freqHz, uint32_t sid) {
     g_input.setFrequency(freqHz);
     g_input.reset();
     g_input.dropped = 0;
-    g_rx = std::make_unique<RadioReceiver>(g_ctl, g_input, RadioReceiverOptions());
+    g_rx = std::make_unique<RadioReceiver>(g_ctl, g_input, dabOptions());
     g_rx->restart(false);
     Service found(0);
     bool ok = waitFor([&] {
@@ -404,10 +416,15 @@ JNI(jstring, playStatus)(JNIEnv* env, jobject) {
     return env->NewStringUTF((std::string(buf) + dls).c_str());
 }
 
-// Log only: "audio 98% buf 420 ms | iq 2048 kS/s fill 35 ms drop 0"
+// Log only: "fib 98/2 | audio 98% buf 420 ms | iq 2048 kS/s fill 35 ms drop 0" (fib = FIB CRC ok/bad since the last call)
 // audio % = decoded audio per second of wall time since the last call (100% = real time).
 JNI(jstring, audioStats)(JNIEnv* env, jobject) {
     static int64_t lastNs = 0, lastProduced = 0, lastBytes = 0;
+    static int lastFibOk = 0, lastFibBad = 0;
+    int fibOk = g_ctl.fibOk, fibBad = g_ctl.fibBad;
+    int dOk = fibOk - lastFibOk, dBad = fibBad - lastFibBad;
+    if (dOk < 0 || dBad < 0) { dOk = fibOk; dBad = fibBad; }    // counters were cleared
+    lastFibOk = fibOk; lastFibBad = fibBad;
     int64_t now = duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
     int64_t prod = g_player.produced, bytes = g_input.totalSamples * 2;
     double secs = lastNs ? (now - lastNs) / 1e9 : 0;
@@ -415,8 +432,8 @@ JNI(jstring, audioStats)(JNIEnv* env, jobject) {
     double iqRate = secs > 0 ? (bytes - lastBytes) / 2 / secs / 1e3 : 0;
     lastNs = now; lastProduced = prod; lastBytes = bytes;
     char buf[200];
-    std::snprintf(buf, sizeof buf, "audio %.0f%% buf %d ms | iq %.0f kS/s fill %d ms drop %lld",
-                  audioPct, g_player.pcm.GetRingBufferReadAvailable() / 96,
+    std::snprintf(buf, sizeof buf, "fib %d/%d | audio %.0f%% buf %d ms | iq %.0f kS/s fill %d ms drop %lld",
+                  dOk, dBad, audioPct, g_player.pcm.GetRingBufferReadAvailable() / 96,
                   iqRate, g_input.buf.GetRingBufferReadAvailable() / 4096, (long long)g_input.dropped.load());
     return env->NewStringUTF(buf);
 }
@@ -434,8 +451,7 @@ std::string scanChannelCore(int freqHz) {
 
     std::string result;
     {
-        RadioReceiverOptions rro;
-        RadioReceiver rx(g_ctl, g_input, rro);
+        RadioReceiver rx(g_ctl, g_input, dabOptions());
         rx.restart(true);   // scan mode: reports signal presence quickly
 
         // Signal present or not: welle.io decides within about 5 frames (0.5 s).
