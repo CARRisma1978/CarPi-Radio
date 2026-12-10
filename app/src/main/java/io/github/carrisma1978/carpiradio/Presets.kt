@@ -15,6 +15,13 @@ class Presets(context: Context) {
         const val FM_MIN = 87_500_000
         const val FM_MAX = 108_000_000
         const val STEP = 100_000
+        /** Charcoal, the colour the app always painted under its transparency. */
+        const val DEFAULT_BACKGROUND = 0x101216
+        /** Background choices in Options (dark, so the white/amber text stays readable). */
+        val BACKGROUNDS = listOf(
+            "Black" to 0x000000, "Charcoal" to 0x101216, "Slate" to 0x262C36, "Navy" to 0x0A1430,
+            "Blue" to 0x143264, "Teal" to 0x003C40, "Green" to 0x10381C, "Maroon" to 0x3C0A10,
+            "Purple" to 0x2C143C, "Brown" to 0x362414)
     }
 
     fun get(i: Int): Int = prefs.getInt("preset$i", 0)
@@ -32,10 +39,13 @@ class Presets(context: Context) {
         get() = prefs.getBoolean("ta", true)
         set(v) = prefs.edit().putBoolean("ta", v).apply()
 
-    /** Background transparency 0-100 % (100 = wallpaper fully visible). */
-    var transparency: Int
-        get() = prefs.getInt("transparency", 0)
-        set(v) = prefs.edit().putInt("transparency", v.coerceIn(0, 100)).apply()
+    /**
+     * Solid background colour (0xRRGGBB). Replaces the old transparency option: the
+     * wallpaper showing through made the HDMI screen interfere with DAB (10 Dec).
+     */
+    var background: Int
+        get() = prefs.getInt("background", DEFAULT_BACKGROUND)
+        set(v) = prefs.edit().putInt("background", v and 0xFFFFFF).apply()
 
     var forceMono: Boolean
         get() = prefs.getBoolean("mono", false)
@@ -80,7 +90,7 @@ class Presets(context: Context) {
         append("version=1\n")
         append("last_frequency=${formatMhz(lastFrequency)}\n")
         append("ta=${if (taEnabled) 1 else 0}\n")
-        append("transparency=$transparency\n")
+        append("background=#%06X\n".format(background))
         append("mono=${if (forceMono) 1 else 0}\n")
         for (i in 0 until COUNT) {
             val f = this@Presets.get(i)
@@ -104,7 +114,7 @@ class Presets(context: Context) {
                 when {
                     key == "last_frequency" -> { lastFrequency = mhzToHz(value); n++ }
                     key == "ta" -> { taEnabled = value == "1"; n++ }
-                    key == "transparency" -> { transparency = value.toInt(); n++ }
+                    key == "background" -> { background = value.removePrefix("#").toInt(16); n++ }
                     key == "mono" -> { forceMono = value == "1"; n++ }
                     key.startsWith("preset") -> {
                         val i = key.removePrefix("preset").toInt() - 1

@@ -1,9 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Transparent window over the wallpaper; the app draws its own background
-         with the alpha set by the "Background transparency" option. -->
+    <!-- Opaque window: the wallpaper showing through made the HDMI screen interfere
+         with DAB reception (10 Dec), so the app paints a solid background colour. -->
     <style name="CarPiTheme" parent="@android:style/Theme.Material.NoActionBar">
-        <item name="android:windowShowWallpaper">true</item>
-        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowBackground">@android:color/black</item>
     </style>
 </resources>

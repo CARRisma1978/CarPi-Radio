@@ -44,7 +44,6 @@ class MainActivity : Activity() {
         private const val REQ_DRIVER = 1234
         private const val REQ_NOTIF = 1
         private const val REQ_IMPORT = 2
-        private val BG = Color.rgb(16, 18, 22)
         private val BTN = Color.rgb(40, 44, 52)
         private val AMBER = Color.rgb(255, 196, 0)
     }
@@ -75,7 +74,7 @@ class MainActivity : Activity() {
             Log.i(RadioEngine.TAG, "DAB dump dir ${it.absolutePath}")
         }
         setContentView(buildUi())
-        applyTransparency()
+        applyBackground()
 
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -417,20 +416,33 @@ class MainActivity : Activity() {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad / 2, pad, 0) }
         fun label(t: String) = TextView(this).apply { text = t; setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f) }
 
-        val tLabel = label("Background transparency: ${presets.transparency}%")
-        box.addView(tLabel)
-        box.addView(SeekBar(this).apply {
-            max = 100; progress = presets.transparency
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar, v: Int, user: Boolean) {
-                    presets.transparency = v
-                    tLabel.text = "Background transparency: $v%"
-                    applyTransparency()
+        // Solid background colour (the transparency option is gone: see applyBackground)
+        box.addView(label("Background colour"))
+        val swatches = mutableListOf<TextView>()
+        fun markSwatches() = swatches.forEach { sw ->
+            sw.text = if ((sw.tag as Int) == presets.background) "✓" else ""
+        }
+        for (row in Presets.BACKGROUNDS.chunked(5)) {
+            box.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                for ((name, rgb) in row) {
+                    val sw = TextView(this@MainActivity).apply {
+                        tag = rgb
+                        gravity = Gravity.CENTER
+                        setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+                        background = GradientDrawable().apply {
+                            setColor(Color.rgb(rgb shr 16 and 0xFF, rgb shr 8 and 0xFF, rgb and 0xFF))
+                            setStroke(dp(2), Color.GRAY); cornerRadius = dp(6).toFloat()
+                        }
+                        contentDescription = name
+                        setOnClickListener { presets.background = rgb; markSwatches(); applyBackground() }
+                    }
+                    swatches += sw
+                    addView(sw, LinearLayout.LayoutParams(0, dp(48), 1f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) })
                 }
-                override fun onStartTrackingTouch(sb: SeekBar) {}
-                override fun onStopTrackingTouch(sb: SeekBar) {}
             })
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)))
+        }
+        markSwatches()
 
         box.addView(Switch(this).apply {
             text = "Traffic announcements (TA)"
@@ -462,18 +474,14 @@ class MainActivity : Activity() {
             .show()
     }
 
-    /** True while the background is forced opaque for DAB (see applyTransparency). */
-    private var bgOpaqueForDab = false
-
     /**
-     * Background alpha from the transparency option, but always opaque while DAB plays:
-     * the wallpaper showing through made the HDMI screen interfere with DAB
-     * (10 Dec: FIB errors 13-30% with the wallpaper visible, 2-5% opaque, 0-1% screen off).
+     * Solid background colour. The old transparency option (wallpaper showing through)
+     * made the HDMI screen interfere with DAB (10 Dec: FIB errors 13-30% with the
+     * wallpaper visible, 2-5% opaque, 0-1% with the screen off), so it was removed.
      */
-    private fun applyTransparency() {
-        bgOpaqueForDab = RadioEngine.dabStation != null
-        val alpha = if (bgOpaqueForDab) 255 else 255 * (100 - presets.transparency) / 100
-        root.setBackgroundColor(Color.argb(alpha, Color.red(BG), Color.green(BG), Color.blue(BG)))
+    private fun applyBackground() {
+        val c = presets.background
+        root.setBackgroundColor(Color.rgb(c shr 16 and 0xFF, c shr 8 and 0xFF, c and 0xFF))
     }
 
     /** Writes Download/radio.cfg (overwrites the copy this app saved before). */
@@ -524,7 +532,7 @@ class MainActivity : Activity() {
             val text = contentResolver.openInputStream(uri)!!.use { it.readBytes().toString(Charsets.UTF_8) }
             val n = presets.importText(text)
             RadioEngine.receiver.stereoAllowed = !presets.forceMono
-            applyTransparency()
+            applyBackground()
             refresh()
             Toast.makeText(this, "Loaded $n settings", Toast.LENGTH_SHORT).show()
         } catch (e: Exception) {
@@ -632,7 +640,6 @@ class MainActivity : Activity() {
         if (!::freqView.isInitialized) return
         val rx = RadioEngine.receiver
         val dab = RadioEngine.dabStation
-        if ((dab != null) != bgOpaqueForDab) applyTransparency()
         // DAB status: "<mode> <rate> Hz|frame f aac a rs r|snr s|<dynamic label>"
         val ds = if (dab != null) DabNative.playStatus().split("|", limit = 4) else emptyList()
         if (dab != null) {
