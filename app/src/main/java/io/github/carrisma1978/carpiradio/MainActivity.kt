@@ -69,10 +69,8 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         presets = Presets(this)
         io.github.carrisma1978.carpiradio.dab.DabNative.logStatus()
-        if (io.github.carrisma1978.carpiradio.dab.DabNative.loaded) getExternalFilesDir(null)?.let {
-            io.github.carrisma1978.carpiradio.dab.DabNative.setDumpDir(it.absolutePath)          // TEST
-            Log.i(RadioEngine.TAG, "DAB dump dir ${it.absolutePath}")
-        }
+        // DAB test dumps (dab.mp2 / dab.wav / dab.iq) are off; to turn them on again for a
+        // test: DabNative.setDumpDir(getExternalFilesDir(null)!!.absolutePath)
         setContentView(buildUi())
         applyBackground()
 
