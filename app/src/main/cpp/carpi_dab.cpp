@@ -379,25 +379,41 @@ public:
     std::atomic<int> version{0};
     std::mutex lock;
     std::unordered_map<uint32_t, int> best;   // sid -> score of the saved logo
-    static int score(const service_logo_t& l) {
-        int w = l.width, h = l.height;
+    // Bigger is better (the screen box is 240x180, so 320x240 is ideal); square gets a
+    // small bonus. 32x32 -> 40, 128x128 -> 160, 320x240 -> 320, 600x600 -> 750.
+    static int score(int w, int h) {
         if (w <= 0 || h <= 0) return 1;
         int side = std::min(std::max(w, h), 600);
-        return w == h ? 10000 + side : std::min(w, h);
+        return w == h ? side * 5 / 4 : side;
+    }
+    static int score(const service_logo_t& l) { return score(l.width, l.height); }
+    // Score of a logo saved earlier (PNG: size from the IHDR chunk), so a restart does not
+    // let a small logo replace a bigger one.
+    int savedScore(const std::string& path) {
+        FILE* f = std::fopen(path.c_str(), "rb");
+        if (!f) return 0;
+        uint8_t b[24] = {0};
+        size_t n = std::fread(b, 1, sizeof b, f);
+        std::fclose(f);
+        if (n < 24 || b[1] != 'P' || b[2] != 'N' || b[3] != 'G') return 1;
+        int w = (b[16] << 24) | (b[17] << 16) | (b[18] << 8) | b[19];
+        int h = (b[20] << 24) | (b[21] << 16) | (b[22] << 8) | b[23];
+        return score(w, h);
     }
     void onServiceLogo(const service_logo_t& l) override {
         if (dir.empty() || l.data.empty()) return;
         uint32_t sid = l.sId & 0xFFFF;
         int sc = score(l);
-        {
-            std::lock_guard<std::mutex> g(lock);
-            auto it = best.find(sid);
-            if (it != best.end() && it->second > sc) return;
-            best[sid] = sc;
-        }
         char name[32];
         std::snprintf(name, sizeof name, "/%x.img", sid);
         std::string path = dir + name, tmp = path + ".tmp";
+        {
+            std::lock_guard<std::mutex> g(lock);
+            auto it = best.find(sid);
+            int have = it != best.end() ? it->second : savedScore(path);
+            if (have >= sc) { best[sid] = have; return; }
+            best[sid] = sc;
+        }
         FILE* f = std::fopen(tmp.c_str(), "wb");
         if (!f) return;
         std::fwrite(l.data.data(), 1, l.data.size(), f);
