@@ -90,7 +90,10 @@ class Presets(context: Context) {
         get() = prefs.getBoolean("levelling", true)
         set(v) = prefs.edit().putBoolean("levelling", v).apply()
 
-    /** Saves the station to come back to, written to disk at once (shutdown). */
+    /** Writes any settings still waiting to the disk now (before the app ends its process). */
+    fun flush() { prefs.edit().commit() }
+
+    /** Saves the station to come back to, written to disk at once (shutdown, Exit). */
     fun saveNow(freqHz: Int, dab: io.github.carrisma1978.carpiradio.dab.DabStation?) {
         val e = prefs.edit().putInt("lastFreq", freqHz)
         e.putString("lastDab", dab?.encode() ?: "")

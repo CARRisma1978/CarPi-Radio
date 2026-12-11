@@ -154,11 +154,34 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() = exitRadio()
 
+    /**
+     * Exit / Back (build 59): radio off, dongle released, then the app leaves memory
+     * completely (closed, removed from recent apps, process ended), so nothing stays
+     * resident. Home still leaves the radio playing.
+     */
     private fun exitRadio() {
+        if (exiting) return
+        exiting = true
         Scanner.cancel()
+        val dab = RadioEngine.dabStation
+        val f = RadioEngine.frequencyHz
+        val wasRunning = RadioEngine.isRunning
         RadioService.stop(this)
-        finish()
+        finishAndRemoveTask()
+        Thread({
+            val t0 = System.currentTimeMillis()
+            // wait for the service to stop the radio and release the dongle (max 5 s)
+            // (stop() sets STOPPED only after the read thread has ended and the dongle is closed)
+            while ((RadioEngine.isRunning || (RadioEngine.state != RadioEngine.State.STOPPED &&
+                    RadioEngine.state != RadioEngine.State.ERROR)) &&
+                System.currentTimeMillis() - t0 < 5000) Thread.sleep(50)
+            if (wasRunning) presets.saveNow(f, dab) else presets.flush()
+            Thread.sleep(300)                     // let the service finish onDestroy
+            Log.i(RadioEngine.TAG, "exit: radio off after ${System.currentTimeMillis() - t0} ms, app closing")
+            android.os.Process.killProcess(android.os.Process.myPid())
+        }, "CarPiRadio-exit").start()
     }
+    private var exiting = false
 
     // ---------------------------------------------------------------- radio control
 
