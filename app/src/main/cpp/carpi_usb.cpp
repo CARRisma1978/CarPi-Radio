@@ -15,9 +15,12 @@
 #include <thread>
 #include <vector>
 
-extern "C" {
 #include "rtl-sdr.h"
-#include "rtl-sdr-android.h"
+// From rtl-sdr-android.h, declared here because that header's extern "C" block is
+// never closed (fine for C, breaks C++).
+extern "C" {
+int rtlsdr_open2(rtlsdr_dev_t** out_dev, int fd, const char* devicePath);
+int rtlsdr_is_device_lost(rtlsdr_dev_t* dev);
 }
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "CarPiRadio", __VA_ARGS__)
