@@ -6,6 +6,12 @@ project(carpidab C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# Built-in SDR driver (libcarpisdr.so), Android only; added before welle.io's
+# include paths and definitions so they don't apply to it.
+if(ANDROID)
+    add_subdirectory(rtlsdr)
+endif()
 set(W ${CMAKE_CURRENT_SOURCE_DIR}/welle)
 
 file(STRINGS ${W}/WELLE_COMMIT.txt WELLE_COMMIT LIMIT_COUNT 1)

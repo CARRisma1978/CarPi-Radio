@@ -74,6 +74,7 @@ class RadioService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
+        RadioEngine.appContext = applicationContext
         super.onCreate()
         presets = Presets(this)
         io.github.carrisma1978.carpiradio.dab.DabImages.init(java.io.File(filesDir, "logos"))

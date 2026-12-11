@@ -1,0 +1,8 @@
+librtlsdr and libusb as used by the "Rtl-sdr driver" Android app (marto.rtl_tcp_andro),
+copied from github.com/martinmarinov/rtl_tcp_andro- (rtlsdr/src/main/cpp/librtlsdr)
+commit 7b9bf69cfdfdd0bb73e231046198fc2d5307d3dd (1 Nov 2026).
+librtlsdr: GPL-2.0-or-later (COPYING). libusb 1.0.30: LGPL-2.1-or-later (libusb/COPYING).
+Their Android change: rtlsdr_open2() opens the dongle from the file descriptor that
+Android's UsbManager gives the app (libusb_wrap_sys_device, no device discovery).
+Copied unchanged: src/librtlsdr.c, src/tuner_*.c, include/, libusb/libusb, libusb/android.
+Not copied: rtl_sdr.c (command-line tool), convenience/, getopt/.

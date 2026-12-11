@@ -11,6 +11,8 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.hardware.usb.UsbManager
+import io.github.carrisma1978.carpiradio.sdr.UsbSdr
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -95,7 +97,10 @@ class MainActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.getBooleanExtra(EXTRA_AUTOSTART, false) && !RadioEngine.isRunning) {
+        // Autostart, or the dongle was plugged in (USB_DEVICE_ATTACHED, build 48).
+        val attached = intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED
+        if (attached) Log.i(RadioEngine.TAG, "SDR dongle plugged in")
+        if ((intent.getBooleanExtra(EXTRA_AUTOSTART, false) || attached) && !RadioEngine.isRunning) {
             startRadio()
         }
     }
@@ -153,13 +158,41 @@ class MainActivity : Activity() {
         if (RadioEngine.isRunning) { RadioService.start(this, f); return }
         RadioService.stoppedByOtherApp = false
         resumeDab = presets.lastDab != null        // start-up in DAB if DAB was playing last
-        statusView.text = "Starting SDR driver…"
+        RadioEngine.appContext = applicationContext
+        // Build 48: built-in driver first (opens the dongle itself); the SDR driver app
+        // is only a fallback while it is still installed.
+        val d = UsbSdr.find(this)
+        if (d != null && UsbSdr.hasPermission(this, d)) {
+            startBuiltIn()
+        } else if (d != null) {
+            statusView.text = "Asking for permission to use the SDR dongle…"
+            UsbSdr.requestPermission(this, d) { ok ->
+                if (ok) startBuiltIn()
+                else { statusView.text = "No permission for the SDR dongle. Tap Play to ask again."; startDriverApp() }
+            }
+        } else {
+            Log.w(RadioEngine.TAG, "built-in driver: no SDR dongle found on USB")
+            statusView.text = "No SDR dongle found on USB. Is the Nooelec plugged in? Tap Play to retry."
+            startDriverApp()
+        }
+    }
+
+    private fun startBuiltIn() {
+        Log.i(RadioEngine.TAG, "starting with the built-in driver")
+        RadioEngine.useBuiltIn = true
+        RadioService.start(this, presets.lastFrequency)
+    }
+
+    /** Fallback: the "Rtl-sdr driver" app, if it is still installed (silently skipped if not). */
+    private fun startDriverApp() {
+        RadioEngine.useBuiltIn = false
         val i = Intent(Intent.ACTION_VIEW).setData(Uri.parse("iqsrc://-a 127.0.0.1 -p ${RadioEngine.PORT} -n 1"))
         try {
             @Suppress("DEPRECATION")
             startActivityForResult(i, REQ_DRIVER)
+            Log.i(RadioEngine.TAG, "falling back to the SDR driver app")
         } catch (e: ActivityNotFoundException) {
-            statusView.text = "SDR driver app (marto.rtl_tcp_andro) is not installed"
+            Log.i(RadioEngine.TAG, "SDR driver app not installed: no fallback")
         }
     }
 
