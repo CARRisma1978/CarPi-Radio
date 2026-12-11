@@ -85,10 +85,16 @@ class FmReceiver {
     private var audLp = 0f
     private var audX1 = 0f
     private var audX2 = 0f
+    // Build 45: 4th difference of the discriminator output = noise above ~60 kHz, where a
+    // broadcast carries almost nothing; its power falls as 1/SNR (see snrDb).
+    @Volatile private var noiseSum = 0.0
+    @Volatile private var noiseN = 0.0
+    private var audX3 = 0f
+    private var audX4 = 0f
     private val audAlpha = (1.0 - exp(-2 * PI * 4000.0 / IF_RATE)).toFloat()
 
     /** Start point for [audioRatioDb]. */
-    fun audioSnapshot() = doubleArrayOf(audLowSum, audHighSum)
+    fun audioSnapshot() = doubleArrayOf(audLowSum, audHighSum, noiseSum, noiseN)
 
     /**
      * Low band (one-pole low-pass at 4 kHz) over very high band (second difference, which
@@ -101,6 +107,18 @@ class FmReceiver {
         val hi = audHighSum - from[1]
         if (hi <= 0.0) return -99f
         return (10 * log10(lo / hi + 1e-12)).toFloat()
+    }
+
+    /**
+     * Signal-to-noise estimate (dB) since [from] (an [audioSnapshot]): mean power of the 4th
+     * difference of the discriminator output is about 47 / SNR (simulated, 10-40 dB; full
+     * stereo programme caps the estimate near 35 dB). NaN if no samples.
+     */
+    fun snrDb(from: DoubleArray): Float {
+        val n = noiseN - from[3]
+        if (n <= 0.0) return Float.NaN
+        val p = (noiseSum - from[2]) / n
+        return (10 * log10(47.0 / (p + 1e-9))).toFloat()
     }
     @Volatile var signalDb = -99f; private set
     @Volatile var dbgErr = 0f
@@ -174,6 +192,7 @@ class FmReceiver {
         var ifPow = 0.0
         var aLo = 0.0
         var aHi = 0.0
+        var aNoise = 0.0
         for (k in 0 until nIf) {
             val i = ifI[k]
             val q = ifQ[k]
@@ -185,7 +204,9 @@ class FmReceiver {
             comp[k] = x
             audLp += audAlpha * (x - audLp)
             val d2 = x - 2f * audX1 + audX2
-            audX2 = audX1; audX1 = x
+            val d4 = x - 4f * audX1 + 6f * audX2 - 4f * audX3 + audX4
+            audX4 = audX3; audX3 = audX2; audX2 = audX1; audX1 = x
+            aNoise += (d4 * d4).toDouble()
             aLo += (audLp * audLp).toDouble()
             aHi += (d2 * d2).toDouble()
 
@@ -212,7 +233,7 @@ class FmReceiver {
             r57Q[k] = -x * Trig.sinC(p3)
         }
         prevI = pi0; prevQ = pq0
-        audLowSum += aLo; audHighSum += aHi
+        audLowSum += aLo; audHighSum += aHi; noiseSum += aNoise; noiseN += nIf
         dbgErr = Trig.fastAtan2(pQ2, pI2)
         dbgNcoFreq = ncoFreq
 

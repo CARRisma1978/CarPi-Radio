@@ -80,7 +80,46 @@ object RadioEngine {
     /** Listeners are called on the radio thread - post to the UI thread yourself. */
     val listeners = mutableListOf<() -> Unit>()
 
-    private var audioMark = DoubleArray(2)   // FM log line: audio check over the last 5 s
+    private var audioMark = DoubleArray(4)   // FM log line: audio check over the last 5 s
+
+    // ---- Build 45: live signal mark (0-10) for the station playing, updated every second ----
+    /** Mark of the station playing, -1 = not known yet (just tuned, scanning, stopped). */
+    @Volatile var liveMark = -1; private set
+    /** The SNR behind [liveMark] (dB), for the log. */
+    @Volatile var liveSnr = Float.NaN; private set
+    private val fmMarks = ArrayDeque<DoubleArray>()   // FmReceiver snapshots, 1 s apart (last 3 s)
+    private val dabMarks = ArrayDeque<IntArray>()     // DabNative.fibCounts, 1 s apart (last 5 s)
+    @Volatile private var markReset = true
+
+    /** Forget the measurement (new station): the bar disappears until it is measured again. */
+    fun resetLiveMark() { markReset = true; liveMark = -1; liveSnr = Float.NaN }
+
+    private fun updateLiveMark(scanSink: Boolean) {
+        if (markReset) { fmMarks.clear(); dabMarks.clear(); markReset = false }
+        if (scanSink || Scanner.busy || paused) { liveMark = -1; fmMarks.clear(); dabMarks.clear(); return }
+        if (dabPlaying && dabStation != null) {
+            fmMarks.clear()
+            val c = DabNative.fibCounts()
+            val first = dabMarks.firstOrNull()
+            if (first != null && (c[0] < first[0] || c[1] < first[1])) dabMarks.clear()   // counters cleared
+            dabMarks.addLast(c)
+            while (dabMarks.size > 6) dabMarks.removeFirst()
+            val o = dabMarks.first()
+            val ok = c[0] - o[0]; val bad = c[1] - o[1]
+            if (dabMarks.size >= 3 && ok + bad >= 100) {      // >= 2 s of FIBs
+                liveSnr = c[2] / 10f
+                liveMark = SignalMarks.dab(liveSnr, ok, bad)
+            }
+        } else if (dabStation == null && !dabPlaying) {
+            dabMarks.clear()
+            fmMarks.addLast(receiver.audioSnapshot())
+            while (fmMarks.size > 4) fmMarks.removeFirst()
+            if (fmMarks.size >= 3) {                          // >= 2 s
+                liveSnr = receiver.snrDb(fmMarks.first())
+                liveMark = SignalMarks.fm(liveSnr)
+            }
+        } else liveMark = -1
+    }
 
     fun notifyListeners() {
         synchronized(listeners) { listeners.toList() }.forEach {
@@ -161,6 +200,7 @@ object RadioEngine {
 
     /** Called by Scanner.dabPlay once tuner and gain are set: the loop starts feeding the decoder. */
     fun enterDab(st: DabStation) {
+        resetLiveMark()
         receiver.resetStation()
         dabStation = st
         dabPlaying = true
@@ -196,6 +236,7 @@ object RadioEngine {
      * in between (build 36 retuned FM for ~2 s on every switch).
      */
     fun switchDab(next: DabStation) {
+        resetLiveMark()
         val same = dabStation?.freqHz == next.freqHz
         Log.i(TAG, "switch DAB ${dabStation?.name} -> ${next.name}${if (same) " (same ensemble)" else ""}")
         dabPlaying = false
@@ -234,6 +275,7 @@ object RadioEngine {
      *  restores the FM sample rate and auto gain, retunes the FM station. */
     fun leaveDab() {
         if (!dabPlaying && dabStation == null) return
+        resetLiveMark()
         Log.i(TAG, "leave DAB ${dabStation?.name}")
         dabPlaying = false
         dabStation = null
@@ -247,6 +289,7 @@ object RadioEngine {
     }
 
     fun tune(freqHz: Int) {
+        resetLiveMark()
         if (dabPlaying || dabStation != null) leaveDab()
         Log.i(TAG, "tune ${freqHz / 1e6} MHz")
         frequencyHz = freqHz
@@ -383,6 +426,7 @@ object RadioEngine {
                 blocks++
                 blockCount++
                 if (dabPlaying && blockCount % 25 == 0L) dabStation?.let { pollDab(it) }
+                if (blockCount % 50 == 0L) updateLiveMark(sink != null)
 
                 if (dab) {
                     // track owned by dabAudioLoop
@@ -397,15 +441,15 @@ object RadioEngine {
                 if (now - lastLog >= 5000) {
                     cpuLoad = busyNs / 1e9f / (blocks * 0.02f)
                     val ds = dabStation
-                    if (ds != null) Log.i(TAG, "dab %s %s %s: %s mode=%s cpu=%.0f%% | %s | track under %d".format(
+                    if (ds != null) Log.i(TAG, "dab %s %s %s: %s mode=%s cpu=%.0f%% | %s | track under %d | mark %d".format(
                         ds.channel, Integer.toHexString(ds.sid), ds.name, DabNative.playStatus(), mode(),
-                        cpuLoad * 100, DabNative.audioStats(), track.underrunCount))
+                        cpuLoad * 100, DabNative.audioStats(), track.underrunCount, liveMark))
                     else Log.i(TAG, String.format(
-                        "f=%.2f MHz sig=%.1f dB pilot=%.3f stereo=%b rds sync=%b good=%d bad=%d pi=%04X ps='%s' tp=%b ta=%b audio=%.1f dB mode=%s cpu=%.0f%%",
+                        "f=%.2f MHz sig=%.1f dB pilot=%.3f stereo=%b rds sync=%b good=%d bad=%d pi=%04X ps='%s' tp=%b ta=%b audio=%.1f dB snr=%.1f dB mark %d mode=%s cpu=%.0f%%",
                         frequencyHz / 1e6, receiver.signalDb, receiver.pilotLevel, receiver.stereo,
                         receiver.rds.synced, receiver.rds.goodBlocks, receiver.rds.badBlocks,
                         receiver.rds.pi and 0xFFFF, receiver.rds.ps, receiver.rds.tp, receiver.rds.ta,
-                        receiver.audioRatioDb(audioMark), mode(), cpuLoad * 100))
+                        receiver.audioRatioDb(audioMark), receiver.snrDb(audioMark), liveMark, mode(), cpuLoad * 100))
                     audioMark = receiver.audioSnapshot()
                     busyNs = 0; blocks = 0; lastLog = now
                     notifyListeners()

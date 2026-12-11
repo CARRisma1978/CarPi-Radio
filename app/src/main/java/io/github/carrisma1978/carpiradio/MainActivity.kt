@@ -58,6 +58,8 @@ class MainActivity : Activity() {
     private lateinit var imageView: ImageView
     private var shownImage: android.graphics.Bitmap? = null
     private lateinit var statusView: TextView
+    private lateinit var signalView: TextView
+    private var lastMarkSave = 0L
     private lateinit var playButton: Button
     private lateinit var pageButton: Button
     private val presetButtons = ArrayList<Button>()
@@ -250,7 +252,8 @@ class MainActivity : Activity() {
         for (st in list) {
             box.addView(Button(this).apply {
                 isAllCaps = false
-                text = "${st.name}   ·   ${st.ensemble} (${st.channel})"
+                val m = presets.dabMark(st.freqHz)
+                text = "${st.name}   ·   ${st.ensemble} (${st.channel})" + if (m >= 0) "   ·   ${SignalMarks.bar(m)}" else ""
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
                 gravity = android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
                 if (playing != null && playing.sid == st.sid && playing.channel == st.channel) setTextColor(AMBER)
@@ -318,6 +321,7 @@ class MainActivity : Activity() {
                         for (s in presets.dabStations + list) merged["${s.channel}|${s.sid}"] = s
                         val all = merged.values.sortedBy { it.name.lowercase() }
                         presets.dabStations = all
+                        presets.setDabMarks(Scanner.lastDabMarks.filterValues { it >= 0 })
                         Log.i(RadioEngine.TAG, "dab list: ${list.size} found, ${all.size} in list")
                         Toast.makeText(this, "DAB scan: ${list.size} found, ${all.size} in list", Toast.LENGTH_LONG).show()
                         showDab()
@@ -356,6 +360,7 @@ class MainActivity : Activity() {
                         Toast.makeText(this, "Scan cancelled", Toast.LENGTH_SHORT).show()
                     } else {
                         presets.stations = list
+                        presets.setFmMarks(list.filter { it.mark >= 0 }.associate { it.freqHz to it.mark })
                         presets.scanFloor = floor
                         scanFinished(list)
                     }
@@ -420,8 +425,9 @@ class MainActivity : Activity() {
                 typeface = Typeface.MONOSPACE
                 setTextColor(if (s.freqHz == currentFreq()) AMBER else Color.WHITE)
                 background = rounded(BTN)
-                text = String.format("%6s  %-8s  %s%s", formatMhz(s.freqHz), s.ps.ifEmpty { "—" },
-                    if (s.stereo) "stereo" else "mono  ", if (s.tp) "  TP" else "")
+                text = String.format("%6s  %-8s  %s%s  %s", formatMhz(s.freqHz), s.ps.ifEmpty { "—" },
+                    if (s.stereo) "stereo" else "mono  ", if (s.tp) "  TP" else "    ",
+                    SignalMarks.bar(presets.fmMark(s.freqHz)))
                 setOnClickListener { tuneTo(s.freqHz); dlg?.dismiss() }
             }
             rows.addView(b, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)).apply { setMargins(0, dp(3), 0, dp(3)) })
@@ -515,20 +521,6 @@ class MainActivity : Activity() {
                 }
             } else Toast.makeText(this, "Already allowed", Toast.LENGTH_SHORT).show()
         }.apply { layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)) })
-
-        // TEST ONLY (build 44): screen refresh A/B test; remove after the test.
-        // (The Simulate DAB TA button was removed in build 44; RadioEngine.simulateDabTa is kept.)
-        box.addView(button("Screen refresh test (DAB, 4 min)") {
-            if (RadioEngine.dabStation == null) Toast.makeText(this, "Play a DAB station first", Toast.LENGTH_SHORT).show()
-            else if (refreshTestPhase >= 0) Toast.makeText(this, "Test already running", Toast.LENGTH_SHORT).show()
-            else {
-                Toast.makeText(this, "Close Options and leave the screen alone for 4 minutes", Toast.LENGTH_LONG).show()
-                startRefreshTest()
-            }
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56))
-                .apply { topMargin = dp(12) }
-        })
 
         box.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -677,6 +669,11 @@ class MainActivity : Activity() {
             setTextColor(Color.rgb(130, 140, 150)); setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             gravity = Gravity.CENTER
         }
+        // Build 45: live signal strength of the station playing, marks out of 10
+        signalView = TextView(this).apply {
+            setTextColor(Color.rgb(120, 200, 140)); setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            gravity = Gravity.CENTER
+        }
         imageView = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             adjustViewBounds = false
@@ -684,7 +681,7 @@ class MainActivity : Activity() {
         }
         val text = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(freqView); addView(psView); addView(rtView); addView(statusView)
+            addView(freqView); addView(psView); addView(signalView); addView(rtView); addView(statusView)
         }
         root.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -755,73 +752,8 @@ class MainActivity : Activity() {
 
     private fun currentFreq() = if (RadioEngine.isRunning) RadioEngine.frequencyHz else presets.lastFrequency
 
-    // ---- TEST ONLY (build 44): does the once-a-second screen refresh disturb DAB? ----
-    // 8 phases of 30 s, alternating refresh ON / OFF (OFF: refresh() draws nothing, so the
-    // screen picture does not change at all). FIB CRC failures and SNR are logged per phase.
-    private var refreshTestPhase = -1
-    private var uiFrozen = false
-    private var phaseStart = IntArray(3)
-    private var phaseSnrSum = 0.0
-    private var phaseSnrN = 0
-    private val testOk = IntArray(2)
-    private val testBad = IntArray(2)
-    private val testSnr = DoubleArray(2)
-    private val REFRESH_PHASES = 8
-    private val PHASE_S = 30
-    private var testSecs = 0
-
-    private val refreshTestTick = object : Runnable {
-        override fun run() {
-            if (refreshTestPhase < 0) return
-            if (RadioEngine.dabStation == null) {
-                Log.i(RadioEngine.TAG, "refresh test aborted (DAB stopped)")
-                refreshTestPhase = -1; uiFrozen = false; refresh(); return
-            }
-            val c = DabNative.fibCounts()
-            phaseSnrSum += c[2] / 10.0; phaseSnrN++
-            testSecs++
-            if (testSecs >= PHASE_S) {
-                testSecs = 0
-                val on = !uiFrozen
-                val ok = c[0] - phaseStart[0]
-                val bad = c[1] - phaseStart[1]
-                val snr = if (phaseSnrN > 0) phaseSnrSum / phaseSnrN else 0.0
-                val k = if (on) 0 else 1
-                if (ok >= 0 && bad >= 0) { testOk[k] += ok; testBad[k] += bad }
-                testSnr[k] += snr
-                Log.i(RadioEngine.TAG, "refresh test phase %d refresh %s: fib %d/%d (%.1f%% bad) snr %.1f".format(
-                    refreshTestPhase + 1, if (on) "ON " else "OFF", ok, bad, 100.0 * bad / maxOf(1, ok + bad), snr))
-                refreshTestPhase++
-                if (refreshTestPhase >= REFRESH_PHASES) {
-                    fun pct(i: Int) = 100.0 * testBad[i] / maxOf(1, testOk[i] + testBad[i])
-                    val half = REFRESH_PHASES / 2
-                    Log.i(RadioEngine.TAG, "refresh test result: ON %.1f%% bad snr %.1f | OFF %.1f%% bad snr %.1f".format(
-                        pct(0), testSnr[0] / half, pct(1), testSnr[1] / half))
-                    refreshTestPhase = -1; uiFrozen = false; refresh()
-                    Toast.makeText(this@MainActivity, "Screen refresh test finished", Toast.LENGTH_LONG).show()
-                    return
-                }
-                uiFrozen = !uiFrozen
-                if (!uiFrozen) refresh()
-                phaseStart = c; phaseSnrSum = 0.0; phaseSnrN = 0
-            }
-            main.postDelayed(this, 1000)
-        }
-    }
-
-    private fun startRefreshTest() {
-        Log.i(RadioEngine.TAG, "refresh test start: ${RadioEngine.dabStation?.name}, $REFRESH_PHASES x $PHASE_S s, ON first")
-        testOk.fill(0); testBad.fill(0); testSnr.fill(0.0)
-        uiFrozen = false
-        phaseStart = DabNative.fibCounts(); phaseSnrSum = 0.0; phaseSnrN = 0
-        refreshTestPhase = 0; testSecs = 0
-        main.removeCallbacks(refreshTestTick)
-        main.postDelayed(refreshTestTick, 1000)
-    }
-
     private fun refresh() {
         if (!::freqView.isInitialized) return
-        if (uiFrozen) return            // TEST: refresh test OFF phase
         val rx = RadioEngine.receiver
         if (resumeDab && RadioEngine.state == RadioEngine.State.PLAYING && !Scanner.busy) {
             resumeDab = false
@@ -838,6 +770,17 @@ class MainActivity : Activity() {
             freqView.text = formatMhz(currentFreq()) + " MHz"
             psView.text = rx.rds.ps.trim().ifEmpty { " " }
             rtView.text = rx.rds.rt.ifEmpty { " " }
+        }
+        // Build 45: live signal mark; every 5 s it also updates the mark in the station lists
+        val mark = RadioEngine.liveMark
+        signalView.text = if (mark < 0 || Scanner.busy || RadioEngine.state != RadioEngine.State.PLAYING) " "
+            else "Signal  " + SignalMarks.bar(mark)
+        if (mark >= 0 && !Scanner.busy && RadioEngine.state == RadioEngine.State.PLAYING &&
+            System.currentTimeMillis() - lastMarkSave >= 5000) {
+            lastMarkSave = System.currentTimeMillis()
+            val playingDab = RadioEngine.dabStation
+            if (playingDab != null) presets.setDabMarks(mapOf(playingDab.freqHz to mark))
+            else presets.setFmMarks(mapOf(RadioEngine.frequencyHz to mark))
         }
         val st = RadioEngine.state
         statusView.text = when {

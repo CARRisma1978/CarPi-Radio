@@ -93,6 +93,19 @@ class Presets(context: Context) {
             "${it.freqHz}|${it.level}|${if (it.stereo) 1 else 0}|${if (it.tp) 1 else 0}|${it.ps.replace("|", " ").replace(";", " ")}"
         }).apply()
 
+    // Build 45: signal marks out of 10 (from the last scan, updated while a station plays).
+    // FM per frequency, DAB per channel frequency (all services of a multiplex share it).
+    private fun marks(key: String): MutableMap<Int, Int> =
+        (prefs.getString(key, "") ?: "").split(",").mapNotNull { e ->
+            val p = e.split(":"); if (p.size != 2) null else p[0].toIntOrNull()?.let { k -> p[1].toIntOrNull()?.let { k to it } }
+        }.toMap().toMutableMap()
+    private fun putMarks(key: String, m: Map<Int, Int>) =
+        prefs.edit().putString(key, m.entries.joinToString(",") { "${it.key}:${it.value}" }).apply()
+    fun fmMark(hz: Int): Int = marks("fmMarks")[hz] ?: -1
+    fun dabMark(freqHz: Int): Int = marks("dabMarks")[freqHz] ?: -1
+    fun setFmMarks(m: Map<Int, Int>) { val all = marks("fmMarks"); all.putAll(m); putMarks("fmMarks", all) }
+    fun setDabMarks(m: Map<Int, Int>) { val all = marks("dabMarks"); all.putAll(m); putMarks("dabMarks", all) }
+
     /** DAB services from the last DAB scan. */
     var dabStations: List<io.github.carrisma1978.carpiradio.dab.DabStation>
         get() = (prefs.getString("dabStations", "") ?: "").split(";")

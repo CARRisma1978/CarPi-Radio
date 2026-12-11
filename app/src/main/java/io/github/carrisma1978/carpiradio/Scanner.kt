@@ -53,7 +53,8 @@ object Scanner {
     fun channelOf(hz: Int) = (hz - Presets.FM_MIN + Presets.STEP / 2) / Presets.STEP
 
     data class Station(val freqHz: Int, val level: Float, val stereo: Boolean, val tp: Boolean, val ps: String,
-                       val audioDb: Float = 0f)   // audioDb: scan check only, not saved
+                       val audioDb: Float = 0f,   // audioDb: scan check only, not saved
+                       val mark: Int = -1)        // signal mark 0-10 (saved separately, Presets.fmMark)
 
     /** Live scan picture for the graph. Kinds: 0 none, 1 candidate (checking), 2 mono, 3 stereo, 4 rejected. */
     class Picture {
@@ -70,6 +71,9 @@ object Scanner {
 
     /** Latest full-scan picture (also shown in the station list). */
     @Volatile var picture = Picture(); private set
+
+    /** Signal marks per channel frequency from the last DAB scan (build 45). */
+    @Volatile var lastDabMarks: Map<Int, Int> = emptyMap()
 
     /** Shown on screen while a weak DAB station is being tried again ("" otherwise). */
     @Volatile var retryText = ""
@@ -182,6 +186,7 @@ object Scanner {
             try {
                 val names = DabNative.channelNames().split(" ")
                 val found = ArrayList<DabStation>()
+                val marks = HashMap<Int, Int>()
                 var ensembles = 0
                 Log.i(TAG, "dab scan begin: ${names.size} channels")
                 RadioEngine.setSampleRate(DAB_RATE)
@@ -212,13 +217,18 @@ object Scanner {
                     if (r.isEmpty()) {
                         Log.i(TAG, "dab scan %s %.3f: no ensemble (%d ms) [%s]".format(ch, hz / 1e6, took, diag))
                     } else {
-                        Log.i(TAG, "dab scan %s %.3f: %s (%d ms) [%s]".format(ch, hz / 1e6, r, took, diag))
+                        val m = Regex("snr (-?[0-9.]+) fib (\\d+)/(\\d+)").find(r)
+                        val mark = if (m == null) -1 else SignalMarks.dab(m.groupValues[1].toFloat(),
+                            m.groupValues[2].toInt(), m.groupValues[3].toInt())
+                        marks[hz] = mark
+                        Log.i(TAG, "dab scan %s %.3f: %s (%d ms) [%s] mark %d/10".format(ch, hz / 1e6, r, took, diag, mark))
                         ensembles++
                         found.addAll(services)
                     }
                 }
                 if (!cancelled) {
                     result = found
+                    lastDabMarks = marks
                     found.sortBy { it.name.lowercase() }
                     Log.i(TAG, "dab scan end: $ensembles ensembles, ${found.size} audio services in ${(System.currentTimeMillis() - t0) / 1000} s")
                 } else Log.i(TAG, "dab scan cancelled")
@@ -560,8 +570,10 @@ object Scanner {
         }
         val pilot = pilotSum / (blocks / 5)
         val audio = rx.audioRatioDb(a0)
-        Log.i(TAG, "probe %s: pilot=%.3f audio=%.1f dB".format(formatMhz(hz), pilot, audio))
-        return Station(hz, level, pilot >= PILOT_STATION, rx.rds.tp, rx.rds.ps.trim(), audio)
+        val snr = rx.snrDb(a0)
+        val mark = SignalMarks.fm(snr)
+        Log.i(TAG, "probe %s: pilot=%.3f audio=%.1f dB snr=%.1f dB mark %d/10".format(formatMhz(hz), pilot, audio, snr, mark))
+        return Station(hz, level, pilot >= PILOT_STATION, rx.rds.tp, rx.rds.ps.trim(), audio, mark)
     }
 
     /** Averaged power spectrum of the raw IQ (fed on the DSP thread). */
