@@ -253,7 +253,8 @@ class MainActivity : Activity() {
             box.addView(Button(this).apply {
                 isAllCaps = false
                 val m = presets.dabMark(st.freqHz)
-                text = "${st.name}   ·   ${st.ensemble} (${st.channel})" + if (m >= 0) "   ·   ${SignalMarks.bar(m)}" else ""
+                text = android.text.SpannableStringBuilder("${st.name}   ·   ${st.ensemble} (${st.channel})")
+                    .apply { if (m >= 0) append("   ·   ").append(SignalMarks.bar(m)) }
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
                 gravity = android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
                 if (playing != null && playing.sid == st.sid && playing.channel == st.channel) setTextColor(AMBER)
@@ -425,9 +426,9 @@ class MainActivity : Activity() {
                 typeface = Typeface.MONOSPACE
                 setTextColor(if (s.freqHz == currentFreq()) AMBER else Color.WHITE)
                 background = rounded(BTN)
-                text = String.format("%6s  %-8s  %s%s  %s", formatMhz(s.freqHz), s.ps.ifEmpty { "—" },
-                    if (s.stereo) "stereo" else "mono  ", if (s.tp) "  TP" else "    ",
-                    SignalMarks.bar(presets.fmMark(s.freqHz)))
+                text = android.text.SpannableStringBuilder(String.format("%6s  %-8s  %s%s  ", formatMhz(s.freqHz),
+                    s.ps.ifEmpty { "—" }, if (s.stereo) "stereo" else "mono  ", if (s.tp) "  TP" else "    "))
+                    .append(SignalMarks.bar(presets.fmMark(s.freqHz)))
                 setOnClickListener { tuneTo(s.freqHz); dlg?.dismiss() }
             }
             rows.addView(b, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)).apply { setMargins(0, dp(3), 0, dp(3)) })
@@ -774,7 +775,7 @@ class MainActivity : Activity() {
         // Build 45: live signal mark; every 5 s it also updates the mark in the station lists
         val mark = RadioEngine.liveMark
         signalView.text = if (mark < 0 || Scanner.busy || RadioEngine.state != RadioEngine.State.PLAYING) " "
-            else "Signal  " + SignalMarks.bar(mark)
+            else android.text.SpannableStringBuilder("Signal  ").append(SignalMarks.bar(mark))
         if (mark >= 0 && !Scanner.busy && RadioEngine.state == RadioEngine.State.PLAYING &&
             System.currentTimeMillis() - lastMarkSave >= 5000) {
             lastMarkSave = System.currentTimeMillis()

@@ -29,7 +29,19 @@ object SignalMarks {
         return minOf(mSnr, mFib).roundToInt().coerceIn(1, 10)
     }
 
-    /** "■■■■■■■□□□ 7/10", or "" for an unknown mark (< 0). */
-    fun bar(mark: Int): String =
-        if (mark < 0) "" else "■".repeat(mark) + "□".repeat(10 - mark) + " $mark/10"
+    /** Colour of the empty squares. */
+    const val OFF_COLOUR = 0xFF4A5058.toInt()
+
+    /**
+     * "■■■■■■■■■■ 7/10" with the last squares in [offColour], or "" for an unknown mark (< 0).
+     * Build 46: one glyph for full and empty squares (build 45 used □ for empty, which the
+     * font draws taller than ■), so they are always the same size.
+     */
+    fun bar(mark: Int, offColour: Int = OFF_COLOUR): CharSequence {
+        if (mark < 0) return ""
+        val sb = android.text.SpannableStringBuilder("■".repeat(10) + " $mark/10")
+        if (mark < 10) sb.setSpan(android.text.style.ForegroundColorSpan(offColour), mark, 10,
+            android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        return sb
+    }
 }

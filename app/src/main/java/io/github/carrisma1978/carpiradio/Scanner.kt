@@ -255,6 +255,7 @@ object Scanner {
         busy = true; cancelled = false
         thread = Thread({
             var err: String? = "cancelled"
+            var wentBack = false
             try {
                 val from = RadioEngine.dabStation
                 Log.i(TAG, "dab play ${st.name} (${st.channel} ${Integer.toHexString(st.sid)})" +
@@ -286,6 +287,22 @@ object Scanner {
                             if (attempt > 1) " [try $attempt]" else "")
                         if (err == null || cancelled) break
                     }
+                    // Build 46: a DAB station that can't be found no longer drops the radio
+                    // to FM when another DAB station was playing: go back to that one.
+                    if (err != null && !cancelled && from != null && from != st) {
+                        Log.i(TAG, "dab play ${st.name} failed ($err): back to ${from.name}")
+                        retryText = "${st.name}: no signal. Back to ${from.name}…"
+                        RadioEngine.notifyListeners()
+                        RadioEngine.switchDab(from)
+                        if (from.freqHz != st.freqHz) {
+                            RadioEngine.tuneRaw(from.freqHz)
+                            dabSetGain(from.channel)          // waits for the old samples itself
+                        }
+                        RadioEngine.enterDab(from)
+                        val back = DabNative.play(from.freqHz, from.sid).ifEmpty { null }
+                        Log.i(TAG, "dab play ${from.name} (back): ${back ?: "started"}")
+                        if (back == null) { wentBack = true; err = "no signal, back to ${from.name}" }
+                    }
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "dab play failed", e)
@@ -294,7 +311,7 @@ object Scanner {
                 RadioEngine.spectrumSink = null
                 retryText = ""
                 busy = false
-                if (err != null) {
+                if (err != null && !wentBack) {
                     if (RadioEngine.dabStation != null) RadioEngine.leaveDab()
                     else if (RadioEngine.isRunning) {         // failed before the hand-over
                         RadioEngine.setSampleRate(FmReceiver.IN_RATE)
