@@ -30,6 +30,12 @@ class Presets(context: Context) {
     fun setName(i: Int, n: String) = prefs.edit().putString("presetName$i", n).apply()
     fun anySet() = (0 until COUNT).any { get(it) > 0 }
 
+    /** DAB presets: a separate set of 12, shown on the preset buttons while DAB plays. */
+    fun dab(i: Int): io.github.carrisma1978.carpiradio.dab.DabStation? =
+        io.github.carrisma1978.carpiradio.dab.DabStation.decode(prefs.getString("dabPreset$i", "") ?: "")
+    fun setDab(i: Int, st: io.github.carrisma1978.carpiradio.dab.DabStation?) =
+        prefs.edit().putString("dabPreset$i", st?.encode() ?: "").apply()
+
     var lastFrequency: Int
         get() = prefs.getInt("lastFreq", 97_700_000)
         set(v) = prefs.edit().putInt("lastFreq", v).apply()
@@ -104,6 +110,8 @@ class Presets(context: Context) {
             if (f > 0) append(formatMhz(f)).append(',').append(this@Presets.name(i))
             append('\n')
         }
+        append("# DAB preset lines: dab_presetN=channel|frequency Hz|service id (hex)|name|ensemble\n")
+        for (i in 0 until COUNT) append("dab_preset${i + 1}=${dab(i)?.encode() ?: ""}\n")
     }
 
     /** Applies a radio.cfg. Returns the number of settings read. */
@@ -123,6 +131,14 @@ class Presets(context: Context) {
                     key == "background" -> { background = value.removePrefix("#").toInt(16); n++ }
                     key == "mono" -> { forceMono = value == "1"; n++ }
                     key == "fullscreen" -> { fullScreen = value == "1"; n++ }
+                    key.startsWith("dab_preset") -> {
+                        val i = key.removePrefix("dab_preset").toInt() - 1
+                        if (i in 0 until COUNT) {
+                            setDab(i, if (value.isEmpty()) null
+                                else io.github.carrisma1978.carpiradio.dab.DabStation.decode(value) ?: continue)
+                            n++
+                        }
+                    }
                     key.startsWith("preset") -> {
                         val i = key.removePrefix("preset").toInt() - 1
                         if (i in 0 until COUNT) {

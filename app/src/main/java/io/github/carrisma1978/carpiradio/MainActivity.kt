@@ -635,6 +635,13 @@ class MainActivity : Activity() {
         for (slot in 0 until Presets.PAGE) {
             val b = button("") {
                 val i = page * Presets.PAGE + slot
+                if (RadioEngine.dabStation != null) {
+                    val st = presets.dab(i)
+                    Log.i(RadioEngine.TAG, "dab preset ${i + 1} tapped: ${st?.name ?: "empty"}")
+                    if (st != null) { if (!Scanner.busy) playDab(st) }
+                    else Toast.makeText(this, "Long-press to save the current DAB station here", Toast.LENGTH_SHORT).show()
+                    return@button
+                }
                 val f = presets.get(i)
                 Log.i(RadioEngine.TAG, "preset ${i + 1} tapped: stored=${f / 1e6} MHz name='${presets.name(i)}'")
                 if (f > 0) tuneTo(f) else Toast.makeText(this, "Long-press to save the current station here", Toast.LENGTH_SHORT).show()
@@ -642,6 +649,13 @@ class MainActivity : Activity() {
             b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
             b.setOnLongClickListener {
                 val i = page * Presets.PAGE + slot
+                val dab = RadioEngine.dabStation
+                if (dab != null) {
+                    presets.setDab(i, dab)
+                    Log.i(RadioEngine.TAG, "dab preset ${i + 1} saved: ${dab.name} ${dab.channel} ${Integer.toHexString(dab.sid)}")
+                    Toast.makeText(this, "Saved to DAB preset ${i + 1}", Toast.LENGTH_SHORT).show()
+                    refresh(); return@setOnLongClickListener true
+                }
                 presets.set(i, currentFreq())
                 presets.setName(i, RadioEngine.receiver.rds.ps.trim())
                 Toast.makeText(this, "Saved to preset ${i + 1}", Toast.LENGTH_SHORT).show()
@@ -719,6 +733,13 @@ class MainActivity : Activity() {
         pageButton.text = "Page\n${page + 1}/2"
         for (slot in presetButtons.indices) {
             val i = page * Presets.PAGE + slot
+            if (dab != null) {
+                val p = presets.dab(i)
+                presetButtons[slot].text = if (p == null) "DAB ${i + 1}\n—" else "${p.name}\nDAB ${p.channel}"
+                presetButtons[slot].setTextColor(
+                    if (p != null && p.sid == dab.sid && p.channel == dab.channel) AMBER else Color.WHITE)
+                continue
+            }
             val f = presets.get(i)
             val name = presets.name(i)
             presetButtons[slot].text = when {
