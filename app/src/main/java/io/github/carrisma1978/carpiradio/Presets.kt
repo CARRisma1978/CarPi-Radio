@@ -36,6 +36,20 @@ class Presets(context: Context) {
     fun setDab(i: Int, st: io.github.carrisma1978.carpiradio.dab.DabStation?) =
         prefs.edit().putString("dabPreset$i", st?.encode() ?: "").apply()
 
+    /** Next (dir=+1) or previous DAB preset after [cur] (wraps); null if none stored. */
+    fun dabNeighbour(cur: io.github.carrisma1978.carpiradio.dab.DabStation?, dir: Int): io.github.carrisma1978.carpiradio.dab.DabStation? {
+        val list = (0 until COUNT).mapNotNull { dab(it) }.distinctBy { "${it.channel}|${it.sid}" }
+        if (list.isEmpty()) return null
+        val i = list.indexOfFirst { cur != null && it.channel == cur.channel && it.sid == cur.sid }
+        if (i < 0) return list.first()
+        return list[((i + dir) % list.size + list.size) % list.size]
+    }
+
+    /** DAB station playing when the radio last stopped (null = FM): played again at start-up. */
+    var lastDab: io.github.carrisma1978.carpiradio.dab.DabStation?
+        get() = io.github.carrisma1978.carpiradio.dab.DabStation.decode(prefs.getString("lastDab", "") ?: "")
+        set(v) = prefs.edit().putString("lastDab", v?.encode() ?: "").apply()
+
     var lastFrequency: Int
         get() = prefs.getInt("lastFreq", 97_700_000)
         set(v) = prefs.edit().putInt("lastFreq", v).apply()

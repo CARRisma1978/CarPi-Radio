@@ -177,6 +177,16 @@ class RadioService : Service() {
 
     private fun step(dir: Int) {
         if (Scanner.busy) return
+        val dab = RadioEngine.dabStation
+        if (dab != null) {                       // DAB: next / previous DAB preset
+            val next = presets.dabNeighbour(dab, dir) ?: return
+            Log.i(RadioEngine.TAG, "media key ${if (dir > 0) "next" else "previous"}: DAB ${next.name}")
+            Scanner.dabPlay(next) { err ->
+                if (err == null) presets.lastDab = next else toast("DAB: ${next.name} failed: $err")
+                main.post { refresh() }
+            }
+            return
+        }
         val cur = RadioEngine.frequencyHz
         val next = presets.neighbour(cur, dir) ?: clampFm(cur + dir * Presets.STEP)
         RadioEngine.tune(next)
@@ -199,6 +209,14 @@ class RadioService : Service() {
     /** Another app took the audio for good. */
     private fun lostToOtherApp() {
         if (!RadioEngine.isRunning) return
+        if (RadioEngine.dabStation != null) {
+            // DAB TA standby comes in step 5; until then stop and free the dongle.
+            // presets.lastDab is kept, so Play brings the same DAB station back.
+            Log.i(RadioEngine.TAG, "audio focus lost in DAB: radio stopped")
+            toast("Radio stopped")
+            stopRadio()
+            return
+        }
         val rds = RadioEngine.receiver.rds
         if (presets.taEnabled && rds.tp && !Scanner.busy) {
             RadioEngine.standby = true
@@ -281,6 +299,13 @@ class RadioService : Service() {
     }
 
     private fun titleText(): Pair<String, String> {
+        val dab = RadioEngine.dabStation
+        if (dab != null) {
+            // DAB: station name, and the DLS (DAB radio text) as the second line
+            val dls = io.github.carrisma1978.carpiradio.dab.DabNative.playStatus()
+                .split("|", limit = 4).getOrElse(3) { "" }.trim()
+            return "${dab.name}  (DAB)" to dls.ifEmpty { dab.ensemble }
+        }
         val rds = RadioEngine.receiver.rds
         val freq = formatMhz(RadioEngine.frequencyHz) + " MHz"
         val ps = rds.ps.trim()

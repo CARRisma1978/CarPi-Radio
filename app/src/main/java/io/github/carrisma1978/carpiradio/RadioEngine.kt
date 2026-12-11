@@ -179,6 +179,20 @@ object RadioEngine {
         }
     }
 
+    /**
+     * DAB to DAB (preset or list): stops the decoder but stays in DAB mode (2.048 MS/s,
+     * manual gain, IQ still going to the decoder), so the FM station never plays or shows
+     * in between (build 36 retuned FM for ~2 s on every switch).
+     */
+    fun switchDab(next: DabStation) {
+        Log.i(TAG, "switch DAB ${dabStation?.name} -> ${next.name}")
+        dabPlaying = false
+        dabAudio?.let { it.join(1000); dabAudio = null }
+        DabNative.stopPlay()
+        dabStation = next
+        notifyListeners()
+    }
+
     /** Back to FM (any FM tuning, scan or seek calls this): stops the DAB decoder,
      *  restores the FM sample rate and auto gain, retunes the FM station. */
     fun leaveDab() {
@@ -320,7 +334,7 @@ object RadioEngine {
                 input.readFully(raw)
                 val t0 = System.nanoTime()
                 val sink = spectrumSink
-                val dab = dabPlaying || dabAudio != null
+                val dab = dabPlaying || dabAudio != null || dabStation != null
                 val n = when {
                     dab -> { DabNative.push(raw, chunk); 0 }   // audio: dabAudioLoop
                     sink != null -> { sink(raw, chunk); 0 }

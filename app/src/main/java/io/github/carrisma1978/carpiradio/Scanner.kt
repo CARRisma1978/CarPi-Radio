@@ -232,13 +232,17 @@ object Scanner {
         thread = Thread({
             var err: String? = "cancelled"
             try {
-                Log.i(TAG, "dab play ${st.name} (${st.channel} ${Integer.toHexString(st.sid)})")
-                RadioEngine.leaveDab()
-                RadioEngine.setSampleRate(DAB_RATE)
+                val from = RadioEngine.dabStation
+                Log.i(TAG, "dab play ${st.name} (${st.channel} ${Integer.toHexString(st.sid)})" +
+                    if (from != null) " from ${from.name} (${from.channel})" else "")
+                if (from != null) RadioEngine.switchDab(st)          // stay in DAB mode
+                else RadioEngine.setSampleRate(DAB_RATE)
                 RadioEngine.spectrumSink = { raw, len -> DabNative.push(raw, len) }
-                RadioEngine.tuneRaw(st.freqHz)
-                Thread.sleep(retuneHoldMs())
-                dabSetGain(st.channel)
+                if (from == null || from.freqHz != st.freqHz) {
+                    RadioEngine.tuneRaw(st.freqHz)
+                    Thread.sleep(retuneHoldMs())
+                    dabSetGain(st.channel)
+                }                                                    // same ensemble: tuner and gain stay
                 RadioEngine.spectrumSink = null
                 if (!cancelled) {
                     RadioEngine.enterDab(st)

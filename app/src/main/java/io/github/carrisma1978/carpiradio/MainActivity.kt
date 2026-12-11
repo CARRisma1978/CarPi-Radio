@@ -58,6 +58,10 @@ class MainActivity : Activity() {
     private lateinit var pageButton: Button
     private val presetButtons = ArrayList<Button>()
     private var page = 0
+    /** DAB station being tuned (shown instead of FM while it starts). */
+    private var dabTuning: DabStation? = null
+    /** Play presets.lastDab once the radio is connected (start-up in DAB mode). */
+    private var resumeDab = false
     private var busyText = ""
     private val main = Handler(Looper.getMainLooper())
     private val listener: () -> Unit = { main.post { refresh() } }
@@ -79,12 +83,14 @@ class MainActivity : Activity() {
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
         }
-        if (!RadioEngine.isRunning) startRadio()
+        if (!RadioEngine.isRunning) { resumeDab = presets.lastDab != null; startRadio() }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.getBooleanExtra(EXTRA_AUTOSTART, false) && !RadioEngine.isRunning) startRadio()
+        if (intent.getBooleanExtra(EXTRA_AUTOSTART, false) && !RadioEngine.isRunning) {
+            resumeDab = presets.lastDab != null; startRadio()
+        }
     }
 
     override fun onResume() {
@@ -166,6 +172,7 @@ class MainActivity : Activity() {
         }
         val f = clampFm(hz)
         presets.lastFrequency = f
+        presets.lastDab = null; resumeDab = false
         if (RadioEngine.isRunning) RadioEngine.tune(f) else startRadio()
         refresh()
     }
@@ -192,6 +199,7 @@ class MainActivity : Activity() {
     private fun seek(dir: Int) {
         if (!needRadio()) return
         busyText = if (dir > 0) "Seeking up…" else "Seeking down…"
+        presets.lastDab = null; resumeDab = false
         refresh()
         val floor = presets.scanFloor.takeIf { !it.isNaN() }
         Scanner.seek(dir, floor) { f ->
@@ -237,7 +245,9 @@ class MainActivity : Activity() {
             .setView(scroll)
             .setNegativeButton("Scan DAB") { _, _ -> startDabScan() }
             .setNeutralButton("FM") { _, _ ->
-                if (RadioEngine.dabStation != null && !Scanner.busy) { RadioEngine.leaveDab(); refresh() }
+                if (RadioEngine.dabStation != null && !Scanner.busy) {
+                    presets.lastDab = null; RadioEngine.leaveDab(); refresh()
+                }
             }
             .setPositiveButton("Close", null)
             .create()
@@ -248,11 +258,15 @@ class MainActivity : Activity() {
 
     private fun playDab(st: DabStation) {
         if (!needRadio()) return
+        if (Scanner.busy) { Toast.makeText(this, "Busy: still tuning", Toast.LENGTH_SHORT).show(); return }
         busyText = "Tuning DAB: ${st.name}…"
+        dabTuning = st
         refresh()
         Scanner.dabPlay(st) { err ->
+            if (err == null) presets.lastDab = st
             main.post {
                 busyText = ""
+                dabTuning = null
                 if (err != null) Toast.makeText(this, "DAB: ${st.name} failed: $err", Toast.LENGTH_LONG).show()
                 refresh()
             }
@@ -297,6 +311,7 @@ class MainActivity : Activity() {
 
     private fun startScan() {
         if (!needRadio()) return
+        presets.lastDab = null; resumeDab = false
         val graph = ScanGraphView(this)
         val phase = TextView(this).apply { setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f) }
         val box = LinearLayout(this).apply {
@@ -689,7 +704,11 @@ class MainActivity : Activity() {
     private fun refresh() {
         if (!::freqView.isInitialized) return
         val rx = RadioEngine.receiver
-        val dab = RadioEngine.dabStation
+        if (resumeDab && RadioEngine.state == RadioEngine.State.PLAYING && !Scanner.busy) {
+            resumeDab = false
+            presets.lastDab?.let { Log.i(RadioEngine.TAG, "resume DAB ${it.name}"); playDab(it) }
+        }
+        val dab = RadioEngine.dabStation ?: dabTuning ?: if (resumeDab) presets.lastDab else null
         // DAB status: "<mode> <rate> Hz|frame f aac a rs r|snr s|<dynamic label>"
         val ds = if (dab != null) DabNative.playStatus().split("|", limit = 4) else emptyList()
         if (dab != null) {
