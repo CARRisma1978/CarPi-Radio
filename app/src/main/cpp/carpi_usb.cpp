@@ -14,6 +14,9 @@
 #include <mutex>
 #include <thread>
 #include <vector>
+#include <linux/usbdevice_fs.h>
+#include <sys/ioctl.h>
+#include <cerrno>
 
 #include "rtl-sdr.h"
 // From rtl-sdr-android.h, declared here because that header's extern "C" block is
@@ -123,6 +126,24 @@ JNI(void, close)(JNIEnv*, jobject) {
     { std::lock_guard<std::mutex> rl(g_ringLock); g_ended = true; }
     g_ringCv.notify_all();
     LOGI("usb sdr: closed");
+}
+
+// Build 50: true once any samples have arrived since open, waiting up to ms.
+// A "stuck" dongle (left streaming when an app was killed) opens and answers commands
+// but never sends samples.
+JNI(jboolean, waitSamples)(JNIEnv*, jobject, jint ms) {
+    std::unique_lock<std::mutex> l(g_ringLock);
+    g_ringCv.wait_for(l, std::chrono::milliseconds(ms), [] { return g_ended || g_head > 0; });
+    return g_head > 0;
+}
+
+// Build 50: USB port reset on the UsbManager file descriptor (call with the dongle
+// closed). Returns 0 or -errno.
+JNI(jint, resetPort)(JNIEnv*, jobject, jint fd) {
+    int r = ioctl(fd, USBDEVFS_RESET, 0);
+    int e = r < 0 ? errno : 0;
+    LOGI("usb sdr: port reset %s", r < 0 ? strerror(e) : "ok");
+    return r < 0 ? -e : 0;
 }
 
 // Log only: IQ bytes dropped because the app fell behind.

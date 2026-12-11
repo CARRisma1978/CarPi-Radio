@@ -23,6 +23,10 @@ object UsbSdrNative {
     external fun command(cmd: Int, value: Int): Int
     /** Stops reading and releases the dongle (safe to call twice). */
     external fun close()
+    /** True once samples have arrived since [open], waiting up to [ms] (build 50). */
+    external fun waitSamples(ms: Int): Boolean
+    /** USB port reset on the connection's file descriptor, dongle closed. 0 or -errno (build 50). */
+    external fun resetPort(fd: Int): Int
     /** IQ bytes dropped because the app fell behind (log). */
     external fun dropped(): Long
 }

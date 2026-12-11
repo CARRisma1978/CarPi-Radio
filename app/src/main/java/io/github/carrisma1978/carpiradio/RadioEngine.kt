@@ -368,6 +368,86 @@ object RadioEngine {
         }
     }
 
+    /**
+     * Build 50: opens the dongle and checks that samples flow. A dongle left streaming when
+     * an app was killed (e.g. an install while the radio played) opens and answers commands
+     * but sends no samples, until it is reset. Recovery: (1) USB port reset from the app,
+     * (2) re-authorise the USB device as root (Magisk; what tools/reset_dongle.sh does).
+     */
+    private fun openWithRecovery(conn0: UsbDeviceConnection, dev0: android.hardware.usb.UsbDevice):
+            Triple<UsbDeviceConnection, android.hardware.usb.UsbDevice, Int> {
+        var conn = conn0
+        var dev = dev0
+        fun openNative(): Int {
+            val t = UsbSdrNative.open(conn.fileDescriptor, dev.deviceName)
+            if (t < 0) Log.w(TAG, "built-in driver: open failed ($t)")
+            return t
+        }
+        var tuner = openNative()
+        if (tuner >= 0 && UsbSdrNative.waitSamples(2000)) return Triple(conn, dev, tuner)
+
+        // (1) USB port reset
+        Log.w(TAG, "built-in driver: dongle opened but sends no samples (stuck): resetting the USB port")
+        UsbSdrNative.close()
+        val r = UsbSdrNative.resetPort(conn.fileDescriptor)
+        Thread.sleep(500)
+        tuner = if (r == 0) openNative() else -1
+        if (tuner >= 0 && UsbSdrNative.waitSamples(2000)) {
+            Log.i(TAG, "built-in driver: samples flowing after the USB port reset")
+            return Triple(conn, dev, tuner)
+        }
+        UsbSdrNative.close()
+        try { conn.close() } catch (_: Exception) {}
+
+        // (2) re-authorise the device as root
+        Log.w(TAG, "built-in driver: still no samples: re-authorising the dongle as root")
+        if (!running) throw IllegalStateException("stopped")
+        if (!rootResetDongle(dev.vendorId, dev.productId))
+            throw IllegalStateException("The SDR dongle is stuck (no samples). Unplug it, plug it back in and tap Play.")
+        val ctx = appContext ?: throw IllegalStateException("no context")
+        var again: Pair<UsbDeviceConnection, android.hardware.usb.UsbDevice>? = null
+        for (i in 1..32) {                                  // up to 8 s for the dongle to come back
+            if (!running) throw IllegalStateException("stopped")
+            Thread.sleep(250)
+            again = UsbSdr.open(ctx)
+            if (again != null) break
+        }
+        if (again == null) {
+            val back = UsbSdr.find(ctx) != null
+            throw IllegalStateException(if (back) "The SDR dongle was reset: tap Play to allow it again."
+                else "The SDR dongle did not come back after the reset. Unplug it and plug it back in.")
+        }
+        conn = again.first; dev = again.second
+        tuner = openNative()
+        if (tuner >= 0 && UsbSdrNative.waitSamples(3000)) {
+            Log.i(TAG, "built-in driver: samples flowing after the root reset")
+            return Triple(conn, dev, tuner)
+        }
+        UsbSdrNative.close()
+        try { conn.close() } catch (_: Exception) {}
+        throw IllegalStateException("The SDR dongle sends no samples even after a reset. Unplug it and plug it back in.")
+    }
+
+    /** De-authorises and re-authorises the dongle's USB device as root (Magisk asks once). */
+    private fun rootResetDongle(vid: Int, pid: Int): Boolean {
+        val v = "%04x".format(vid); val p = "%04x".format(pid)
+        val script = "for d in /sys/bus/usb/devices/*; do " +
+            "if [ \"\$(cat \$d/idVendor 2>/dev/null)\" = \"$v\" ] && [ \"\$(cat \$d/idProduct 2>/dev/null)\" = \"$p\" ]; then " +
+            "echo 0 > \$d/authorized; sleep 2; echo 1 > \$d/authorized; echo Done; fi; done"
+        return try {
+            val proc = ProcessBuilder("su", "-c", script).redirectErrorStream(true).start()
+            val finished = proc.waitFor(20, java.util.concurrent.TimeUnit.SECONDS)
+            val out = if (finished) proc.inputStream.bufferedReader().readText().trim() else ""
+            if (!finished) proc.destroy()
+            val ok = finished && proc.exitValue() == 0 && out.contains("Done")
+            Log.i(TAG, "built-in driver: root reset ${if (ok) "done" else "failed"} (${if (finished) "exit ${proc.exitValue()}" else "timed out"}) $out")
+            ok
+        } catch (e: Exception) {
+            Log.w(TAG, "built-in driver: root reset not possible: ${e.message}")
+            false
+        }
+    }
+
     /** Log: "drv built-in usb-drop 0" (bytes the app could not take in time) or "drv driver app". */
     private fun driverLog() = if (usbConn != null) "drv built-in usb-drop ${UsbSdrNative.dropped()}" else "drv $driverName"
 
@@ -377,13 +457,7 @@ object RadioEngine {
             val readBlock: (ByteArray) -> Unit
             val usb = if (useBuiltIn && UsbSdrNative.loaded) appContext?.let { UsbSdr.open(it) } else null
             if (usb != null) {
-                val (conn, dev) = usb
-                val tunerType = UsbSdrNative.open(conn.fileDescriptor, dev.deviceName)
-                if (tunerType < 0) {
-                    conn.close()
-                    throw IllegalStateException("Built-in driver could not open the dongle ($tunerType). " +
-                        "Is another SDR app using it?")
-                }
+                val (conn, dev, tunerType) = openWithRecovery(usb.first, usb.second)
                 usbConn = conn
                 driverName = "built-in"
                 tunerName = when (tunerType) { 5 -> "R820T"; 6 -> "R828D"; 1 -> "E4000"; else -> "type $tunerType" }
