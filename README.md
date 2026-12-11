@@ -49,9 +49,9 @@ Tested on a Raspberry Pi 4 with KonstaKANG LineageOS 24 (Android 17).
 
 ## Installing
 
-1. Open the **Actions** tab of this repository, pick the latest successful run and download
-   the artifact under **Artifacts** (you need to be signed in to GitHub).
-2. Unzip it and copy `app-debug.apk` to the device (USB stick, network share, …).
+1. Download the latest `CarPi-Radio-….apk` from the
+   [Releases](https://github.com/CARRisma1978/CarPi-Radio/releases/latest) page.
+2. Copy it to the device (USB stick, network share, …).
 3. Open the APK with a file manager and allow installing from that app when Android asks.
 4. Plug the dongle in and open CarPi Radio. Allow the USB device; tick **"Always open"**
    so you are not asked again (plugging the dongle in then starts the radio).
