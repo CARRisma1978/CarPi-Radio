@@ -44,7 +44,6 @@ class MainActivity : Activity() {
 
     companion object {
         const val EXTRA_AUTOSTART = "autostart"
-        private const val REQ_DRIVER = 1234
         private const val REQ_NOTIF = 1
         private const val REQ_IMPORT = 2
         private val BTN = Color.rgb(40, 44, 52)
@@ -89,8 +88,6 @@ class MainActivity : Activity() {
         presets = Presets(this)
         io.github.carrisma1978.carpiradio.dab.DabImages.init(java.io.File(filesDir, "logos"))
         io.github.carrisma1978.carpiradio.dab.DabNative.logStatus()
-        // DAB test dumps (dab.mp2 / dab.wav / dab.iq) are off; to turn them on again for a
-        // test: DabNative.setDumpDir(getExternalFilesDir(null)!!.absolutePath)
         setContentView(buildUi())
         applyBackground()
         applyFullScreen()
@@ -150,7 +147,7 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Back = radio off and the SDR driver released. */
+    /** Back = radio off, dongle released, app closed. */
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() = exitRadio()
 
@@ -191,40 +188,21 @@ class MainActivity : Activity() {
         RadioService.stoppedByOtherApp = false
         resumeDab = presets.lastDab != null        // start-up in DAB if DAB was playing last
         RadioEngine.appContext = applicationContext
-        // Build 48: built-in driver first (opens the dongle itself); the SDR driver app
-        // is only a fallback while it is still installed.
         val d = UsbSdr.find(this)
         if (d != null && UsbSdr.hasPermission(this, d)) {
-            startBuiltIn()
+            RadioService.start(this, f)
         } else if (d != null) {
             statusView.text = "Asking for permission to use the SDR dongle…"
             UsbSdr.requestPermission(this, d) { ok ->
-                if (ok) startBuiltIn()
-                else { statusView.text = "No permission for the SDR dongle. Tap a preset to ask again."; startDriverApp() }
+                if (ok) RadioService.start(this, presets.lastFrequency)
+                else {
+                    Log.w(RadioEngine.TAG, "driver: USB permission refused")
+                    statusView.text = "No permission for the SDR dongle. Tap a preset to ask again."
+                }
             }
         } else {
-            Log.w(RadioEngine.TAG, "built-in driver: no SDR dongle found on USB")
-            statusView.text = "No SDR dongle found on USB. Is the Nooelec plugged in? Tap a preset to retry."
-            startDriverApp()
-        }
-    }
-
-    private fun startBuiltIn() {
-        Log.i(RadioEngine.TAG, "starting with the built-in driver")
-        RadioEngine.useBuiltIn = true
-        RadioService.start(this, presets.lastFrequency)
-    }
-
-    /** Fallback: the "Rtl-sdr driver" app, if it is still installed (silently skipped if not). */
-    private fun startDriverApp() {
-        RadioEngine.useBuiltIn = false
-        val i = Intent(Intent.ACTION_VIEW).setData(Uri.parse("iqsrc://-a 127.0.0.1 -p ${RadioEngine.PORT} -n 1"))
-        try {
-            @Suppress("DEPRECATION")
-            startActivityForResult(i, REQ_DRIVER)
-            Log.i(RadioEngine.TAG, "falling back to the SDR driver app")
-        } catch (e: ActivityNotFoundException) {
-            Log.i(RadioEngine.TAG, "SDR driver app not installed: no fallback")
+            Log.w(RadioEngine.TAG, "driver: no SDR dongle found on USB")
+            statusView.text = "No SDR dongle found. Plug it in and tap a preset."
         }
     }
 
@@ -233,26 +211,14 @@ class MainActivity : Activity() {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
         when (requestCode) {
-            REQ_DRIVER -> {
-                if (resultCode == RESULT_OK) {
-                    Log.i(RadioEngine.TAG, "SDR driver started")
-                    RadioService.start(this, presets.lastFrequency)
-                } else {
-                    val msg = data?.getStringExtra("detailed_exception_message")
-                        ?: data?.getStringExtra("marto.rtl_tcp_andro.RtlTcpExceptionId")
-                        ?: "no details"
-                    Log.e(RadioEngine.TAG, "SDR driver failed: $msg")
-                    statusView.text = "SDR driver could not start: $msg\nIs the Nooelec plugged in? Tap a preset to retry."
-                }
-            }
             REQ_IMPORT -> if (resultCode == RESULT_OK) data?.data?.let { importCfg(it) }
         }
     }
 
     private fun tuneTo(hz: Int) {
-        Log.i(RadioEngine.TAG, "tuneTo ${hz / 1e6} MHz busy=${Scanner.busy} running=${RadioEngine.isRunning} state=${RadioEngine.state}")
+        if (RadioEngine.detailedLog) Log.i(RadioEngine.TAG, "tuneTo ${hz / 1e6} MHz busy=${Scanner.busy} running=${RadioEngine.isRunning} state=${RadioEngine.state}")
         if (Scanner.busy) {
-            Toast.makeText(this, "Busy: seek/scan still running", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Busy: still tuning", Toast.LENGTH_SHORT).show()
             return
         }
         val f = clampFm(hz)
@@ -344,7 +310,7 @@ class MainActivity : Activity() {
             main.post {
                 busyText = ""
                 dabTuning = null
-                if (err != null) Toast.makeText(this, "DAB: ${st.name} failed: $err", Toast.LENGTH_LONG).show()
+                if (err != null) Scanner.dabFailText(st, err)?.let { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
                 refresh()
             }
         }
@@ -571,6 +537,17 @@ class MainActivity : Activity() {
             }
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)))
 
+        box.addView(Switch(this).apply {
+            text = "Detailed log (for fault-finding: more lines, more often)"
+            setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            isChecked = presets.detailedLog
+            setOnCheckedChangeListener { _, on ->
+                presets.detailedLog = on
+                RadioEngine.detailedLog = on
+                Log.i(RadioEngine.TAG, "detailed log ${if (on) "on" else "off"}")
+            }
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)))
+
         fun small(text: String, onClick: () -> Unit) = button(text, 1f, onClick).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
             setPadding(dp(4), 0, dp(4), 0)
@@ -625,8 +602,8 @@ class MainActivity : Activity() {
         val d = UsbSdr.find(this)
         val dongle = when {
             d == null -> "Dongle: not found on USB"
-            RadioEngine.isRunning && RadioEngine.driverName.isNotEmpty() ->
-                "Dongle: ${d.productName ?: "RTL-SDR"}, tuner ${RadioEngine.tunerName}, ${RadioEngine.driverName} driver"
+            RadioEngine.isRunning && RadioEngine.tunerName.isNotEmpty() ->
+                "Dongle: ${d.productName ?: "RTL-SDR"}, tuner ${RadioEngine.tunerName}, built-in driver"
             else -> "Dongle: ${d.productName ?: "RTL-SDR"} (radio not running)"
         }
         val fmSet = (0 until Presets.COUNT).count { presets.get(it) > 0 }
@@ -641,9 +618,8 @@ class MainActivity : Activity() {
             "mpg123, DAB MP2 decoder (LGPL-2.1)\n" +
             "KISS FFT (BSD-3-Clause)\n" +
             "FEC library by Phil Karn (LGPL-2.1)\n" +
-            "librtlsdr (GPL-2.0-or-later)\n" +
-            "libusb (LGPL-2.1-or-later)\n" +
-            "rtl_tcp_andro by Martin Marinov (GPL-2.0-or-later)")
+            "librtlsdr (GPL-2.0-or-later) and libusb (LGPL-2.1-or-later), " +
+            "Android versions from rtl_tcp_andro by Martin Marinov")
 
         head("Licence")
         body("CarPi Radio is free software under the GNU GPL version 3.0. " +
@@ -788,6 +764,7 @@ class MainActivity : Activity() {
             val n = presets.importText(text)
             RadioEngine.receiver.stereoAllowed = !presets.forceMono
             RadioEngine.leveller.enabled = presets.levelling
+            RadioEngine.detailedLog = presets.detailedLog
             applyBackground()
             applyFullScreen()
             refresh()

@@ -145,7 +145,7 @@ object Scanner {
                     } else {
                         pic.kind[ch] = 4
                     }
-                    Log.i(TAG, "scan %s: level=%.1f stereo=%b tp=%b ps='%s' audio=%.1f dB -> %s".format(
+                    if (RadioEngine.detailedLog) Log.i(TAG, "scan %s: level=%.1f stereo=%b tp=%b ps='%s' audio=%.1f dB -> %s".format(
                         formatMhz(st.freqHz), st.level, st.stereo, st.tp, st.ps, st.audioDb,
                         if (pic.kind[ch] == 4) "rejected" else "kept"))
                     onUpdate()
@@ -170,9 +170,8 @@ object Scanner {
     // ------------------------------------------------------------------ DAB scan
 
     /**
-     * DAB step 2 (test): checks every Band III channel (5A..13F) with the welle.io
-     * decoder and logs what it finds. The FM engine keeps the SDR connection: the
-     * raw IQ goes to the decoder through spectrumSink at 2.048 MS/s.
+     * DAB scan: checks every Band III channel (5A..13F) with the welle.io decoder.
+     * The raw IQ goes to the decoder through spectrumSink at 2.048 MS/s.
      * @param onProgress called (on the scan thread) with a progress line
      * @param onDone     called (on the scan thread) with the audio services found, or null if cancelled
      */
@@ -215,7 +214,7 @@ object Scanner {
                     val took = System.currentTimeMillis() - ts
                     if (cancelled) break
                     if (r.isEmpty()) {
-                        Log.i(TAG, "dab scan %s %.3f: no ensemble (%d ms) [%s]".format(ch, hz / 1e6, took, diag))
+                        if (RadioEngine.detailedLog) Log.i(TAG, "dab scan %s %.3f: no ensemble (%d ms) [%s]".format(ch, hz / 1e6, took, diag))
                     } else {
                         val m = Regex("snr (-?[0-9.]+) fib (\\d+)/(\\d+)").find(r)
                         val mark = if (m == null) -1 else SignalMarks.dab(m.groupValues[1].toFloat(),
@@ -250,6 +249,15 @@ object Scanner {
      * hands the read loop over to the DAB decoder (RadioEngine.enterDab).
      * @param onDone called (on a worker thread) with null on success, else the reason
      */
+    /** Plain words for a DAB start failure (the technical reason stays in the log);
+     *  null = say nothing (cancelled because another station was chosen). */
+    fun dabFailText(st: DabStation, err: String): String? = when {
+        err == "cancelled" -> null
+        err.startsWith("no signal, back to ") -> "${st.name}: signal too weak, back to ${err.removePrefix("no signal, back to ")}"
+        "not found" in err || "no audio" in err -> "${st.name}: signal too weak"
+        else -> "${st.name} could not start ($err)"
+    }
+
     fun dabPlay(st: DabStation, onDone: (String?) -> Unit) {
         if (busy || !RadioEngine.isRunning || !DabNative.loaded) return
         busy = true; cancelled = false
@@ -362,7 +370,7 @@ object Scanner {
         }
         dabGainIdx = idx
         if (!settled) { RadioEngine.setGain(R820T_GAINS[idx]); Thread.sleep(retuneHoldMs()) }
-        Log.i(TAG, "dab gain %s: %.1f -> %.1f dB, rms %.3f clip %.2f%%%s".format(
+        if (RadioEngine.detailedLog) Log.i(TAG, "dab gain %s: %.1f -> %.1f dB, rms %.3f clip %.2f%%%s".format(
             ch, R820T_GAINS[start] / 10f, R820T_GAINS[idx] / 10f, rms, clip * 100, if (settled) "" else " (not settled)"))
     }
 
@@ -439,7 +447,7 @@ object Scanner {
     private var wasMuted = false
 
     private fun begin() {
-        Log.i(TAG, "scanner begin (busy)")
+        if (RadioEngine.detailedLog) Log.i(TAG, "scanner begin (busy)")
         RadioEngine.leaveDab()
         wasMuted = RadioEngine.muted
         RadioEngine.scanning = true
@@ -450,7 +458,7 @@ object Scanner {
         RadioEngine.scanning = false
         RadioEngine.setMuted(wasMuted)
         busy = false
-        Log.i(TAG, "scanner end (not busy)")
+        if (RadioEngine.detailedLog) Log.i(TAG, "scanner end (not busy)")
     }
 
     private fun isPeak(lv: FloatArray, i: Int, minDb: Float): Boolean {
@@ -560,7 +568,7 @@ object Scanner {
         val stereo = pilot >= PILOT_STATION
         val audio = rx.audioRatioDb(a0)
         val ok = stereo || (levelDb >= KEEP_DB && audio >= AUDIO_MIN_DB)
-        Log.i(TAG, "seek check %s: level=%.1f dB pilot=%.3f audio=%.1f dB stereo=%b -> %s".format(
+        if (RadioEngine.detailedLog) Log.i(TAG, "seek check %s: level=%.1f dB pilot=%.3f audio=%.1f dB stereo=%b -> %s".format(
             formatMhz(hz), levelDb, pilot, audio, stereo, if (ok) "station" else "skipped"))
         return ok
     }
@@ -589,7 +597,7 @@ object Scanner {
         val audio = rx.audioRatioDb(a0)
         val snr = rx.snrDb(a0)
         val mark = SignalMarks.fm(snr)
-        Log.i(TAG, "probe %s: pilot=%.3f audio=%.1f dB snr=%.1f dB mark %d/10".format(formatMhz(hz), pilot, audio, snr, mark))
+        if (RadioEngine.detailedLog) Log.i(TAG, "probe %s: pilot=%.3f audio=%.1f dB snr=%.1f dB mark %d/10".format(formatMhz(hz), pilot, audio, snr, mark))
         return Station(hz, level, pilot >= PILOT_STATION, rx.rds.tp, rx.rds.ps.trim(), audio, mark)
     }
 

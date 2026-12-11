@@ -19,7 +19,7 @@ object DabNative {
     /** Band III channel names 5A .. 13F, separated by spaces. */
     external fun channelNames(): String
     external fun channelFrequency(name: String): Int
-    /** Raw rtl_tcp IQ bytes (2.048 MS/s) for the decoder. */
+    /** Raw dongle IQ bytes (2.048 MS/s) for the decoder. */
     external fun push(data: ByteArray, len: Int)
     /** Checks the channel the tuner is on now (blocking, up to ~20 s).
      *  Returns "<input diagnostics>;;<result>;;<audio services, "SID<TAB>name" per line>",
@@ -31,19 +31,13 @@ object DabNative {
      *  Returns "" on success, otherwise the reason. Feed IQ with push() meanwhile. */
     external fun play(freqHz: Int, sid: Int): String
     external fun stopPlay()
-    /** TEST: each DAB play writes dab.mp2 (raw subchannel) and dab.wav (first 30 s decoded) here. */
-    external fun setDumpDir(dir: String)
-    /** TEST: records [ms] of raw IQ to dab.iq and returns the average spectrum (32 bins of 64 kHz). */
-    external fun captureIq(ms: Int): String
-    /** TEST: IQ level + FIB errors + SNR over [ms] while playing (gain sweep). */
-    external fun sweepPoint(ms: Int): String
     /** Up to out.size samples of 48 kHz interleaved stereo, scaled by [volume]; 0 = none yet. */
     external fun readAudio(out: ShortArray, volume: Float): Int
     /** "<mode> <rate> Hz|frame f aac a rs r|snr s|<dynamic label>" */
     external fun playStatus(): String
     /** Log only: decode speed, audio buffer, underruns, IQ rate and drops. */
     external fun audioStats(): String
-    /** TEST: {FIB ok total, FIB bad total, SNR x 10} (screen refresh A/B test). */
+    /** {FIB ok total, FIB bad total, SNR x 10}, for the live signal mark. */
     external fun fibCounts(): IntArray
     /** Announcements of the service playing: {ASu flags (FIG 0/18), active ASw flags (FIG 0/19,
      *  seen in the last 3 s), subchannel carrying it (-1), own subchannel, subchannel decoded}. */

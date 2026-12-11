@@ -31,7 +31,7 @@ import android.widget.Toast
  *      radio muted, dongle keeps running (RDS only) = "TA standby"
  *  - TA flag goes on in standby: transient audio focus (Poweramp pauses), announcement plays,
  *      banner shown; TA off again: muted, focus given back (Poweramp resumes)
- *  - TA off (or no TP): radio stops and the SDR driver is released
+ *  - TA off (or no TP): radio stops and the dongle is released
  */
 class RadioService : Service() {
 
@@ -150,6 +150,7 @@ class RadioService : Service() {
 
         synchronized(RadioEngine.listeners) { RadioEngine.listeners.add(listener) }
         RadioEngine.leveller.enabled = presets.levelling
+        RadioEngine.detailedLog = presets.detailedLog
 
         // Ignition off: the CarPiHAT script shuts Android down about 10 s later.
         val filter = android.content.IntentFilter(Intent.ACTION_SHUTDOWN)
@@ -199,7 +200,7 @@ class RadioService : Service() {
 
     private fun play() {
         if (!RadioEngine.isRunning) {
-            // The SDR driver has to be started from an activity.
+            // USB permission for the dongle can only be asked from an activity.
             startActivity(Intent(this, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 .putExtra(MainActivity.EXTRA_AUTOSTART, true))
@@ -224,7 +225,7 @@ class RadioService : Service() {
             val next = presets.dabNeighbour(dab, dir) ?: return
             Log.i(RadioEngine.TAG, "media key ${if (dir > 0) "next" else "previous"}: DAB ${next.name}")
             Scanner.dabPlay(next) { err ->
-                if (err == null) presets.lastDab = next else toast("DAB: ${next.name} failed: $err")
+                if (err == null) presets.lastDab = next else Scanner.dabFailText(next, err)?.let { toast(it) }
                 main.post { refresh() }
             }
             return
@@ -244,7 +245,7 @@ class RadioService : Service() {
             val next = presets.dabListNeighbour(dab, dir) ?: return
             Log.i(RadioEngine.TAG, "media key ${if (dir > 0) "fast-forward" else "rewind"}: DAB list ${next.name}")
             Scanner.dabPlay(next) { err ->
-                if (err == null) presets.lastDab = next else toast("DAB: ${next.name} failed: $err")
+                if (err == null) presets.lastDab = next else Scanner.dabFailText(next, err)?.let { toast(it) }
                 main.post { refresh() }
             }
             return
@@ -274,7 +275,7 @@ class RadioService : Service() {
         if (st == null) { toast("No DAB stations yet: scan DAB first"); return }
         Log.i(RadioEngine.TAG, "media key band: DAB ${st.name}")
         Scanner.dabPlay(st) { err ->
-            if (err == null) presets.lastDab = st else toast("DAB: ${st.name} failed: $err")
+            if (err == null) presets.lastDab = st else Scanner.dabFailText(st, err)?.let { toast(it) }
             main.post { refresh() }
         }
     }
@@ -282,7 +283,7 @@ class RadioService : Service() {
     private fun stopRadio() {
         Scanner.cancel()
         hideTrafficBanner()
-        RadioEngine.stop()     // closes the connection: the SDR driver releases the dongle
+        RadioEngine.stop()     // releases the dongle
         audioManager.abandonAudioFocusRequest(taFocusRequest)
         audioManager.abandonAudioFocusRequest(focusRequest)
         stopForeground(STOP_FOREGROUND_REMOVE)

@@ -1,10 +1,9 @@
 // JNI bridge between CarPi Radio (Kotlin, dab/DabNative.kt) and the welle.io DAB decoder.
 //
-// The FM engine (RadioEngine.kt) owns the rtl_tcp connection to the SDR driver.
-// In DAB mode it sets 2.048 MS/s and passes the raw 8-bit IQ bytes here with
-// push(); JniInput hands them to welle.io's RadioReceiver.
-//
-// Step 2: scanChannel() checks one Band III channel and returns what it found.
+// The radio engine (RadioEngine.kt) reads the dongle through the built-in driver
+// (libcarpisdr). In DAB mode it sets 2.048 MS/s and passes the raw 8-bit IQ bytes
+// here with push(); JniInput hands them to welle.io's RadioReceiver.
+// scanChannel() checks one Band III channel; play() decodes one service.
 #include <jni.h>
 #include <algorithm>
 #include <atomic>
@@ -35,7 +34,7 @@
 
 using namespace std::chrono;
 
-// ---- Input: raw rtl_tcp bytes pushed from Kotlin ----------------------------
+// ---- Input: raw IQ bytes pushed from Kotlin ----------------------------
 class JniInput : public InputInterface {
 public:
     RingBuffer<uint8_t> buf{1u << 23};   // 8 MB = 2 s at 2.048 MS/s
@@ -64,22 +63,6 @@ public:
         int32_t room = buf.GetRingBufferWriteAvailable();
         if (len > room) dropped += len - room;     // decoder too slow: IQ lost
         buf.putDataIntoBuffer(data, len);
-        if (capActive) {
-            std::lock_guard<std::mutex> l(capLock);
-            size_t take = std::min<size_t>(len, capWant - cap.size());
-            cap.insert(cap.end(), data, data + take);
-            if (cap.size() >= capWant) capActive = false;
-        }
-    }
-
-    // TEST: raw IQ capture (u8 pairs as received from rtl_tcp)
-    std::atomic<bool> capActive{false};
-    std::mutex capLock;
-    std::vector<uint8_t> cap;
-    size_t capWant = 0;
-    void startCapture(size_t bytes) {
-        std::lock_guard<std::mutex> l(capLock);
-        cap.clear(); cap.reserve(bytes); capWant = bytes; capActive = true;
     }
 
     // "rate 2048 kS/s rms 0.21 dc 0.01/-0.00 clip 0.00%"
@@ -117,7 +100,7 @@ public:
     float getGain() const override { return 0; }
     int getGainCount() override { return 0; }
     void setAgc(bool) override {}
-    std::string getDescription() override { return "CarPi Radio rtl_tcp feed"; }
+    std::string getDescription() override { return "CarPi Radio IQ feed"; }
 };
 
 // ---- Controller: collects what the decoder reports ---------------------------
@@ -209,7 +192,7 @@ JNI(jint, channelFrequency)(JNIEnv* env, jobject, jstring name) {
     return f;
 }
 
-// Raw rtl_tcp bytes (I,Q unsigned 8-bit) from the FM engine's read loop.
+// Raw dongle bytes (I,Q unsigned 8-bit) from the radio engine's read loop.
 JNI(void, push)(JNIEnv* env, jobject, jbyteArray data, jint len) {
     jbyte* p = env->GetByteArrayElements(data, nullptr);
     g_input.push(reinterpret_cast<uint8_t*>(p), len);
@@ -251,49 +234,14 @@ public:
     std::mutex textLock;
     std::string dls, mode;
 
-    // TEST: the first 30 s of decoded audio go to <dumpDir>/dab.wav (48 kHz stereo).
-    std::string wavPath;
-    FILE* wav = nullptr;
-    int64_t wavBytes = 0;
-    static constexpr int64_t WAV_MAX = 48000LL * 4 * 30;
-
-    void openWav(const std::string& path) {
-        closeWav();
-        wavPath = path;
-        wav = std::fopen(path.c_str(), "wb");
-        wavBytes = 0;
-        if (wav) writeWavHeader();
-    }
-    void closeWav() {
-        if (!wav) return;
-        std::fseek(wav, 0, SEEK_SET);
-        writeWavHeader();
-        std::fclose(wav);
-        wav = nullptr;
-    }
-    void writeWavHeader() {
-        auto u32 = [&](uint32_t v) { std::fwrite(&v, 4, 1, wav); };
-        auto u16 = [&](uint16_t v) { std::fwrite(&v, 2, 1, wav); };
-        std::fwrite("RIFF", 1, 4, wav); u32((uint32_t)(36 + wavBytes));
-        std::fwrite("WAVEfmt ", 1, 8, wav); u32(16); u16(1); u16(2); u32(48000); u32(48000 * 4); u16(4); u16(16);
-        std::fwrite("data", 1, 4, wav); u32((uint32_t)wavBytes);
-        std::fseek(wav, 0, SEEK_END);
-    }
     void store(const int16_t* d, size_t n) {
         produced += n;
         keepReal(d, n);
         lag -= (int64_t)(n / 2);
         pcm.putDataIntoBuffer(d, (int32_t)n);
-        if (wav && wavBytes < WAV_MAX) {
-            size_t bytes = std::min<int64_t>(n * 2, WAV_MAX - wavBytes) & ~(size_t)3;
-            std::fwrite(d, 1, bytes, wav);
-            wavBytes += bytes;
-            if (wavBytes >= WAV_MAX) closeWav();
-        }
     }
 
     void clear() {
-        closeWav();
         pcm.FlushRingBuffer(); primed = false; produced = 0; rate = 0; frameErrors = 0; aacErrors = 0; rsErrors = 0;
         std::lock_guard<std::mutex> l(textLock); dls.clear(); mode.clear();
         pos = 0; lastL = lastR = 0;
@@ -447,7 +395,6 @@ static RadioReceiverOptions dabOptions() {
 }
 
 static Player g_player;
-static std::string g_dumpDir;
 static std::unique_ptr<RadioReceiver> g_rx;
 static std::mutex g_playLock;
 static Service g_service(0);             // the service playing (for announcements)
@@ -582,13 +529,7 @@ std::string playCore(int freqHz, uint32_t sid) {
         g_rx->stop(); g_rx.reset();
         return why;
     }
-    // TEST: raw MP2 / AAC subchannel to <dumpDir>/dab.mp2, decoded audio to dab.wav
-    std::string dump;
-    if (!g_dumpDir.empty()) {
-        g_player.openWav(g_dumpDir + "/dab.wav");
-        dump = g_dumpDir + "/dab.mp2";
-    }
-    if (!g_rx->playSingleProgramme(g_player, dump, found)) {
+    if (!g_rx->playSingleProgramme(g_player, "", found)) {
         g_rx->stop(); g_rx.reset();
         return "no audio subchannel";
     }
@@ -684,86 +625,6 @@ JNI(jbyteArray, slide)(JNIEnv* env, jobject) {
     return a;
 }
 
-// TEST: records `ms` of raw IQ to <dumpDir>/dab.iq (u8 I/Q pairs, 2.048 MS/s) and
-// returns the average spectrum: 32 bins of 64 kHz from -1024 to +1024 kHz,
-// in dB relative to the median of the 24 middle bins (the DAB block is +-768 kHz).
-std::string captureCore(int ms) {
-    size_t want = (size_t)2048000 * 2 * ms / 1000;
-    g_input.startCapture(want);
-    waitFor([] { return !g_input.capActive.load(); }, ms + 3000);
-    std::vector<uint8_t> d;
-    { std::lock_guard<std::mutex> l(g_input.capLock); d.swap(g_input.cap); g_input.capActive = false; }
-    if (d.size() < 2 * 1024 * 8) return "capture failed";
-    if (!g_dumpDir.empty()) {
-        FILE* f = std::fopen((g_dumpDir + "/dab.iq").c_str(), "wb");
-        if (f) { std::fwrite(d.data(), 1, d.size(), f); std::fclose(f); }
-    }
-    const int N = 1024;
-    fft::kiss_fft_cfg cfg = fft::kiss_fft_alloc(N, 0, nullptr, nullptr);
-    std::vector<fft::kiss_fft_cpx> in(N), out(N);
-    std::vector<double> pw(N, 0.0), win(N);
-    for (int i = 0; i < N; i++) win[i] = 0.5 - 0.5 * std::cos(2 * M_PI * i / N);
-    int blocks = 0;
-    for (size_t off = 0; off + 2 * N <= d.size(); off += 2 * N, blocks++) {
-        for (int i = 0; i < N; i++) {
-            in[i].r = (float)((d[off + 2 * i] - 127.5) / 128.0 * win[i]);
-            in[i].i = (float)((d[off + 2 * i + 1] - 127.5) / 128.0 * win[i]);
-        }
-        fft::kiss_fft(cfg, in.data(), out.data());
-        for (int i = 0; i < N; i++) pw[i] += (double)out[i].r * out[i].r + (double)out[i].i * out[i].i;
-    }
-    kiss_fft_free(cfg);
-    // bins: FFT index k -> frequency (k < N/2 ? k : k - N) * 2000 Hz
-    double bin[32] = {0};
-    for (int k = 0; k < N; k++) {
-        int f = k < N / 2 ? k : k - N;            // -512..511
-        int b = (f + 512) / 32;                    // 0..31, 32 FFT bins = 64 kHz each
-        if (f >= -2 && f <= 2) continue;           // skip the DC spike
-        bin[b] += pw[k];
-    }
-    std::vector<double> mid(bin + 4, bin + 28);
-    std::sort(mid.begin(), mid.end());
-    double ref = mid[mid.size() / 2] > 0 ? mid[mid.size() / 2] : 1;
-    std::string r = "blocks " + std::to_string(blocks) + " dB:";
-    char t[16];
-    for (int b = 0; b < 32; b++) {
-        std::snprintf(t, sizeof t, " %.0f", 10 * std::log10(std::max(bin[b], 1e-12) / ref));
-        r += t;
-        if (b == 3 || b == 27) r += " |";
-    }
-    return r;
-}
-
-JNI(jstring, captureIq)(JNIEnv* env, jobject, jint ms) {
-    return env->NewStringUTF(captureCore(ms).c_str());
-}
-
-// TEST (gain sweep): measures the IQ level and decoder quality for ms milliseconds
-// while playing, without disturbing the IQ ring buffer.
-// "rms 0.301 clip 0.03% fib 560/70 (11.1% bad) snr 6.9"
-JNI(jstring, sweepPoint)(JNIEnv* env, jobject, jint ms) {
-    g_input.clearStats();
-    int ok0 = g_ctl.fibOk, bad0 = g_ctl.fibBad;
-    double snrSum = 0; int snrN = 0;
-    for (int t = 0; t < ms; t += 100) {
-        std::this_thread::sleep_for(milliseconds(100));
-        snrSum += g_ctl.snr.load(); snrN++;
-    }
-    int ok = g_ctl.fibOk - ok0, bad = g_ctl.fibBad - bad0;
-    double n = std::max<double>(1.0, (double)g_input.totalSamples.load());
-    char out[160];
-    std::snprintf(out, sizeof out, "rms %.3f clip %.2f%% fib %d/%d (%.1f%% bad) snr %.1f",
-                  std::sqrt(g_input.sumSq.load() / n), 100.0 * g_input.clipped.load() / n,
-                  ok, bad, 100.0 * bad / std::max(1, ok + bad), snrN ? snrSum / snrN : 0.0);
-    return env->NewStringUTF(out);
-}
-
-JNI(void, setDumpDir)(JNIEnv* env, jobject, jstring dir) {
-    const char* c = env->GetStringUTFChars(dir, nullptr);
-    g_dumpDir = c;
-    env->ReleaseStringUTFChars(dir, c);
-}
-
 // Copies up to out.length samples of 48 kHz stereo audio, scaled by volume.
 // Waits until 300 ms are buffered before the first samples only: after that an empty
 // buffer is normal (audio arrives in bursts; the AudioTrack holds the jitter buffer).
@@ -793,7 +654,7 @@ JNI(jstring, playStatus)(JNIEnv* env, jobject) {
     return env->NewStringUTF((std::string(buf) + dls).c_str());
 }
 
-// TEST (screen refresh A/B test): {FIB ok total, FIB bad total, SNR x 10}.
+// Live signal mark: {FIB ok total, FIB bad total, SNR x 10}.
 JNI(jintArray, fibCounts)(JNIEnv* env, jobject) {
     jint v[3] = {g_ctl.fibOk.load(), g_ctl.fibBad.load(), (jint)std::lround(g_ctl.snr.load() * 10)};
     jintArray a = env->NewIntArray(3);

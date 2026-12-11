@@ -85,6 +85,11 @@ class Presets(context: Context) {
         get() = prefs.getBoolean("fullScreen", false)
         set(v) = prefs.edit().putBoolean("fullScreen", v).apply()
 
+    /** Detailed log (off by default): status every 5 s and scan details. */
+    var detailedLog: Boolean
+        get() = prefs.getBoolean("detailedLog", false)
+        set(v) = prefs.edit().putBoolean("detailedLog", v).apply()
+
     /** Build 57: automatic volume levelling (on by default). */
     var levelling: Boolean
         get() = prefs.getBoolean("levelling", true)
@@ -169,6 +174,7 @@ class Presets(context: Context) {
         append("mono=${if (forceMono) 1 else 0}\n")
         append("fullscreen=${if (fullScreen) 1 else 0}\n")
         append("levelling=${if (levelling) 1 else 0}\n")
+        append("detailedlog=${if (detailedLog) 1 else 0}\n")
         for (i in 0 until COUNT) {
             val f = this@Presets.get(i)
             append("preset${i + 1}=")
@@ -197,6 +203,7 @@ class Presets(context: Context) {
                     key == "mono" -> { forceMono = value == "1"; n++ }
                     key == "fullscreen" -> { fullScreen = value == "1"; n++ }
                     key == "levelling" -> { levelling = value == "1"; n++ }
+                    key == "detailedlog" -> { detailedLog = value == "1"; n++ }
                     key.startsWith("dab_preset") -> {
                         val i = key.removePrefix("dab_preset").toInt() - 1
                         if (i in 0 until COUNT) {

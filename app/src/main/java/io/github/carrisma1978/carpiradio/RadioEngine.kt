@@ -3,7 +3,6 @@ package io.github.carrisma1978.carpiradio
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
-import android.os.Looper
 import android.util.Log
 import io.github.carrisma1978.carpiradio.dab.DabNative
 import io.github.carrisma1978.carpiradio.dab.DabStation
@@ -13,22 +12,14 @@ import io.github.carrisma1978.carpiradio.sdr.UsbSdrNative
 import android.content.Context
 import android.hardware.usb.UsbDeviceConnection
 import java.io.IOException
-import java.io.DataInputStream
-import java.io.OutputStream
-import java.net.InetSocketAddress
-import java.net.Socket
-import java.util.concurrent.Executors
 
 /**
- * Opens the dongle with the built-in driver (build 48; or, as a fallback, connects to
- * the "SDR driver" app's rtl_tcp server), runs the FM receiver on the
- * IQ stream and plays the audio. One background thread does everything.
+ * Opens the dongle with the built-in driver (libcarpisdr), runs the FM receiver or
+ * feeds the DAB decoder with the IQ stream, and plays the audio.
  */
 object RadioEngine {
     const val TAG = "CarPiRadio"
     private const val START_SILENCE_MS = 1000L
-    const val HOST = "127.0.0.1"
-    const val PORT = 1234
 
     enum class State { STOPPED, CONNECTING, PLAYING, PAUSED, ERROR }
 
@@ -43,17 +34,10 @@ object RadioEngine {
     /** Build 57: automatic volume levelling (FM and DAB to the same loudness). */
     val leveller = io.github.carrisma1978.carpiradio.dsp.Leveller()
     private var thread: Thread? = null
-    private var socket: Socket? = null
-    private var out: OutputStream? = null
-    private val outLock = Any()
     @Volatile private var running = false
-    /** Build 48: true = open the dongle with the built-in driver (libcarpisdr), false = SDR driver app. */
-    @Volatile var useBuiltIn = true
     /** Set by RadioService / MainActivity: needed to open the USB dongle. */
     @Volatile var appContext: Context? = null
     @Volatile private var usbConn: UsbDeviceConnection? = null
-    /** Which driver is in use, for the log and status ("built-in" / "driver app"). */
-    @Volatile var driverName = ""; private set
     @Volatile private var paused = false
     @Volatile private var duck = false
     /** Silences the audio without pausing (scan, TA standby). */
@@ -77,8 +61,9 @@ object RadioEngine {
     @Volatile var dabTa = false; private set
     /** Subchannel carrying the announcement (-1 = unknown / own). */
     @Volatile var dabTaSubCh = -1; private set
-    /** TEST: simulated DAB TA (System.currentTimeMillis()): TP from simStart, TA from +10 s to +40 s. */
-    @Volatile private var simStart = 0L
+    /** Options > Detailed log: the status line every 5 s instead of a summary every 30 s,
+     *  plus the scan / gain / probe details. */
+    @Volatile var detailedLog = false
     private const val ANN_TRAFFIC = 0x0003       // ASu/ASw b0 alarm, b1 road traffic flash
     /** DAB mode: the read loop feeds IQ to the DAB decoder and plays its audio. */
     @Volatile private var dabPlaying = false
@@ -172,14 +157,7 @@ object RadioEngine {
         spectrumSink = null
         standby = false; taActive = false; muted = false; scanning = false
         receiver.rdsOnly = false
-        if (usbConn != null) {
-            UsbSdrNative.close()                     // wakes the read loop; releases the dongle
-        } else if (socket != null) {
-            // Driver app: 0x7e (TCP_ANDROID_EXIT) tells it to quit cleanly, as welle.io does.
-            try { cmdExecutor.submit { writeCommand(0x7e, 0) }.get(300, java.util.concurrent.TimeUnit.MILLISECONDS) }
-            catch (_: Exception) {}
-        }
-        try { socket?.close() } catch (_: Exception) {}
+        if (usbConn != null) UsbSdrNative.close()   // wakes the read loop; releases the dongle
         thread?.join(2000)
         thread = null
         state = State.STOPPED
@@ -199,7 +177,7 @@ object RadioEngine {
         notifyListeners()
     }
 
-    /** rtl_tcp sample rate (FM uses FmReceiver.IN_RATE, DAB 2.048 MS/s). */
+    /** Sample rate (FM uses FmReceiver.IN_RATE, DAB 2.048 MS/s). */
     fun setSampleRate(hz: Int) = sendCommand(0x02, hz)
 
     /** Tune the hardware directly (no FM offset) - used by the wideband scan. */
@@ -270,23 +248,15 @@ object RadioEngine {
         notifyListeners()
     }
 
-    /** TEST: pretend the DAB station has TP now, and a traffic announcement from +10 s to +40 s. */
-    fun simulateDabTa() {
-        simStart = System.currentTimeMillis()
-        Log.i(TAG, "simulated DAB TA: TP now, TA in 10 s for 30 s")
-    }
-
     /** Every 0.5 s in DAB: announcement state + pictures. */
     private fun pollDab(st: DabStation) {
         val a = DabNative.announcements()
-        val t = System.currentTimeMillis() - simStart
-        val sim = simStart > 0 && t < 50_000
-        val tp = (a[0] and ANN_TRAFFIC) != 0 || sim
-        val ta = (a[1] and ANN_TRAFFIC) != 0 || (sim && t in 10_000..40_000)
+        val tp = (a[0] and ANN_TRAFFIC) != 0
+        val ta = (a[1] and ANN_TRAFFIC) != 0
         val sub = if ((a[1] and ANN_TRAFFIC) != 0) a[2] else -1
         if (tp != dabTp || ta != dabTa || sub != dabTaSubCh) {
-            Log.i(TAG, "dab %s: tp=%b ta=%b asu=%04x asw=%04x subch %d own %d%s".format(st.name, tp, ta,
-                a[0], a[1], a[2], a[3], if (sim) " (simulated)" else ""))
+            Log.i(TAG, "dab %s: tp=%b ta=%b asu=%04x asw=%04x subch %d own %d".format(st.name, tp, ta,
+                a[0], a[1], a[2], a[3]))
             dabTp = tp; dabTa = ta; dabTaSubCh = sub
             notifyListeners()
         }
@@ -305,7 +275,7 @@ object RadioEngine {
         dabStation = null
         dabAudio?.let { it.join(1000); dabAudio = null }
         DabNative.stopPlay()
-        dabTp = false; dabTa = false; dabTaSubCh = -1; simStart = 0
+        dabTp = false; dabTa = false; dabTaSubCh = -1
         io.github.carrisma1978.carpiradio.dab.DabImages.clear()
         setSampleRate(FmReceiver.IN_RATE)
         setGain(null)
@@ -335,41 +305,12 @@ object RadioEngine {
         else -> "play"
     }
 
-    /**
-     * Commands from the UI thread go through this thread: Android forbids network
-     * writes on the main thread (NetworkOnMainThreadException), which made button
-     * tuning fail silently. Other threads (DSP, scanner) still write directly.
-     */
-    private val cmdExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "CarPiRadio-cmd").apply { isDaemon = true }
-    }
-
+    /** rtl_tcp command codes (1 frequency, 2 rate, 3 gain mode, 4 gain, 8 AGC), sent to
+     *  the built-in driver (which serialises them itself). */
     private fun sendCommand(cmd: Int, value: Int) {
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            cmdExecutor.execute { writeCommand(cmd, value) }
-        } else {
-            writeCommand(cmd, value)
-        }
-    }
-
-    private fun writeCommand(cmd: Int, value: Int) {
-        if (usbConn != null) {
-            val r = UsbSdrNative.command(cmd, value)
-            if (r < 0 && cmd != 0x7e) Log.w(TAG, "built-in driver: command $cmd value $value failed ($r)")
-            return
-        }
-        synchronized(outLock) {
-            val o = out ?: return
-            try {
-                o.write(byteArrayOf(
-                    cmd.toByte(),
-                    (value ushr 24).toByte(), (value ushr 16).toByte(),
-                    (value ushr 8).toByte(), value.toByte()))
-                o.flush()
-            } catch (e: Exception) {
-                Log.w(TAG, "command $cmd value $value failed", e)
-            }
-        }
+        if (usbConn == null) return
+        val r = UsbSdrNative.command(cmd, value)
+        if (r < 0) Log.w(TAG, "driver: command $cmd value $value failed ($r)")
     }
 
     /**
@@ -384,27 +325,27 @@ object RadioEngine {
         var dev = dev0
         fun openNative(): Int {
             val t = UsbSdrNative.open(conn.fileDescriptor, dev.deviceName)
-            if (t < 0) Log.w(TAG, "built-in driver: open failed ($t)")
+            if (t < 0) Log.w(TAG, "driver: open failed ($t)")
             return t
         }
         var tuner = openNative()
         if (tuner >= 0 && UsbSdrNative.waitSamples(2000)) return Triple(conn, dev, tuner)
 
         // (1) USB port reset
-        Log.w(TAG, "built-in driver: dongle opened but sends no samples (stuck): resetting the USB port")
+        Log.w(TAG, "driver: dongle opened but sends no samples (stuck): resetting the USB port")
         UsbSdrNative.close()
         val r = UsbSdrNative.resetPort(conn.fileDescriptor)
         Thread.sleep(500)
         tuner = if (r == 0) openNative() else -1
         if (tuner >= 0 && UsbSdrNative.waitSamples(2000)) {
-            Log.i(TAG, "built-in driver: samples flowing after the USB port reset")
+            Log.i(TAG, "driver: samples flowing after the USB port reset")
             return Triple(conn, dev, tuner)
         }
         UsbSdrNative.close()
         try { conn.close() } catch (_: Exception) {}
 
         // (2) re-authorise the device as root
-        Log.w(TAG, "built-in driver: still no samples: re-authorising the dongle as root")
+        Log.w(TAG, "driver: still no samples: re-authorising the dongle as root")
         if (!running) throw IllegalStateException("stopped")
         if (!rootResetDongle(dev.vendorId, dev.productId))
             throw IllegalStateException("The SDR dongle is stuck (no samples). Unplug it, plug it back in and tap Play.")
@@ -424,7 +365,7 @@ object RadioEngine {
         conn = again.first; dev = again.second
         tuner = openNative()
         if (tuner >= 0 && UsbSdrNative.waitSamples(3000)) {
-            Log.i(TAG, "built-in driver: samples flowing after the root reset")
+            Log.i(TAG, "driver: samples flowing after the root reset")
             return Triple(conn, dev, tuner)
         }
         UsbSdrNative.close()
@@ -444,65 +385,51 @@ object RadioEngine {
             val out = if (finished) proc.inputStream.bufferedReader().readText().trim() else ""
             if (!finished) proc.destroy()
             val ok = finished && proc.exitValue() == 0 && out.contains("Done")
-            Log.i(TAG, "built-in driver: root reset ${if (ok) "done" else "failed"} (${if (finished) "exit ${proc.exitValue()}" else "timed out"}) $out")
+            Log.i(TAG, "driver: root reset ${if (ok) "done" else "failed"} (${if (finished) "exit ${proc.exitValue()}" else "timed out"}) $out")
             ok
         } catch (e: Exception) {
-            Log.w(TAG, "built-in driver: root reset not possible: ${e.message}")
+            Log.w(TAG, "driver: root reset not possible: ${e.message}")
             false
         }
     }
 
-    /** Log: "drv built-in usb-drop 0" (bytes the app could not take in time) or "drv driver app". */
-    private fun driverLog() = if (usbConn != null) "drv built-in usb-drop ${UsbSdrNative.dropped()}" else "drv $driverName"
+    /** Log: "usb-drop 0" (bytes the app could not take in time). */
+    private fun driverLog() = "usb-drop ${UsbSdrNative.dropped()}"
+
+    /** Every 30 s (Detailed log off): one line with what matters.
+     *  FM:  "FM 104.00 'BBC Surrey' play: stereo, mark 8 (snr 24 dB), rds 1350/3 | level ... | cpu 54% usb-drop 0"
+     *  DAB: "DAB 12C Heart London play: MP2 48000 Hz, mark 6 (snr 7.1), frame/aac/rs errors | fib .. audio .. fill-in .. | ..." */
+    private fun logSummary(ds: DabStation?, underruns: Int) {
+        if (ds != null) {
+            val p = DabNative.playStatus().split('|')
+            Log.i(TAG, "DAB %s %s %s: %s, mark %d (%s), errors %s | %s | track under %d | %s | cpu %.0f%% %s".format(
+                ds.channel, ds.name, mode(), p.getOrElse(0) { "" }, liveMark, p.getOrElse(2) { "" },
+                p.getOrElse(1) { "" }.removePrefix("frame "), DabNative.audioStats(), underruns,
+                leveller.logText(), cpuLoad * 100, driverLog()))
+        } else {
+            val r = receiver.rds
+            Log.i(TAG, "FM %.2f '%s' %s: %s, mark %d (snr %.0f dB), rds %d/%d%s | %s | cpu %.0f%% %s".format(
+                frequencyHz / 1e6, r.ps, mode(), if (receiver.stereo) "stereo" else "mono", liveMark, liveSnr,
+                r.goodBlocks, r.badBlocks, if (r.tp) ", TP" else "", leveller.logText(), cpuLoad * 100, driverLog()))
+        }
+    }
 
     private fun runLoop() {
         var track: AudioTrack? = null
         try {
-            val readBlock: (ByteArray) -> Unit
-            val usb = if (useBuiltIn && UsbSdrNative.loaded) appContext?.let { UsbSdr.open(it) } else null
-            if (usb != null) {
-                val (conn, dev, tunerType) = openWithRecovery(usb.first, usb.second)
-                usbConn = conn
-                driverName = "built-in"
-                tunerName = when (tunerType) { 5 -> "R820T"; 6 -> "R828D"; 1 -> "E4000"; else -> "type $tunerType" }
-                Log.i(TAG, "built-in driver: opened ${dev.productName ?: "dongle"} (%04x:%04x %s) tuner=$tunerName"
-                    .format(dev.vendorId, dev.productId, dev.deviceName))
-                readBlock = { b ->
-                    val r = UsbSdrNative.read(b, b.size)
-                    if (r < 0) throw IOException(if (r == -1) "SDR dongle stopped (unplugged?)" else "no samples from the SDR dongle for 3 s")
-                }
-            } else {
-                if (useBuiltIn) Log.w(TAG, "built-in driver: no dongle with permission, using the SDR driver app")
-                // The driver can take a moment to open its port: retry for ~5 s.
-                var s: Socket? = null
-                for (attempt in 1..25) {
-                    if (!running) return
-                    try {
-                        s = Socket().apply {
-                            tcpNoDelay = true
-                            receiveBufferSize = 1 shl 20
-                            connect(InetSocketAddress(HOST, PORT), 1000)
-                        }
-                        break
-                    } catch (e: Exception) {
-                        Thread.sleep(200)
-                    }
-                }
-                if (s == null) throw IllegalStateException("Could not connect to the SDR driver on port $PORT")
-                socket = s
-                val input = DataInputStream(s.getInputStream().buffered(1 shl 17))
-                synchronized(outLock) { out = s.getOutputStream() }
-
-                // rtl_tcp header: "RTL0", tuner type, gain count
-                val header = ByteArray(12)
-                input.readFully(header)
-                val magic = String(header, 0, 4, Charsets.US_ASCII)
-                val tunerType = ((header[4].toInt() and 0xFF) shl 24) or ((header[5].toInt() and 0xFF) shl 16) or
-                    ((header[6].toInt() and 0xFF) shl 8) or (header[7].toInt() and 0xFF)
-                tunerName = when (tunerType) { 5 -> "R820T"; 6 -> "R828D"; 1 -> "E4000"; else -> "type $tunerType" }
-                driverName = "driver app"
-                Log.i(TAG, "connected: $magic tuner=$tunerName")
-                readBlock = { b -> input.readFully(b) }
+            if (!UsbSdrNative.loaded) throw IllegalStateException("The built-in SDR driver could not be loaded.")
+            val ctx = appContext ?: throw IllegalStateException("no context")
+            val usb = UsbSdr.open(ctx) ?: throw IllegalStateException(
+                if (UsbSdr.find(ctx) == null) "No SDR dongle found. Plug it in and tap a preset."
+                else "No permission for the SDR dongle. Tap a preset to ask again.")
+            val (conn, dev, tunerType) = openWithRecovery(usb.first, usb.second)
+            usbConn = conn
+            tunerName = when (tunerType) { 5 -> "R820T"; 6 -> "R828D"; 1 -> "E4000"; else -> "type $tunerType" }
+            Log.i(TAG, "driver: opened ${dev.productName ?: "dongle"} (%04x:%04x %s) tuner=$tunerName"
+                .format(dev.vendorId, dev.productId, dev.deviceName))
+            val readBlock: (ByteArray) -> Unit = { b ->
+                val r = UsbSdrNative.read(b, b.size)
+                if (r < 0) throw IOException(if (r == -1) "SDR dongle stopped (unplugged?)" else "no samples from the SDR dongle for 3 s")
             }
 
             sendCommand(0x02, FmReceiver.IN_RATE)                     // sample rate
@@ -538,6 +465,7 @@ object RadioEngine {
             val raw = ByteArray(chunk)
             val pcm = ShortArray(receiver.outputSizeFor(chunk))
             var lastLog = System.currentTimeMillis()
+            var lastDetail = lastLog
             var busyNs = 0L
             var blocks = 0
             trackPaused = false
@@ -571,8 +499,14 @@ object RadioEngine {
                 val now = System.currentTimeMillis()
                 if (now - lastLog >= 5000) {
                     cpuLoad = busyNs / 1e9f / (blocks * 0.02f)
+                    busyNs = 0; blocks = 0; lastLog = now
+                    notifyListeners()
+                }
+                if (detailedLog && now - lastDetail >= 5000 || !detailedLog && now - lastDetail >= 30000) {
+                    lastDetail = now
                     val ds = dabStation
-                    if (ds != null) Log.i(TAG, "dab %s %s %s: %s mode=%s cpu=%.0f%% | %s | track under %d | mark %d | %s | %s".format(
+                    if (!detailedLog) logSummary(ds, track.underrunCount)
+                    else if (ds != null) Log.i(TAG, "dab %s %s %s: %s mode=%s cpu=%.0f%% | %s | track under %d | mark %d | %s | %s".format(
                         ds.channel, Integer.toHexString(ds.sid), ds.name, DabNative.playStatus(), mode(),
                         cpuLoad * 100, DabNative.audioStats(), track.underrunCount, liveMark, leveller.logText(), driverLog()))
                     else Log.i(TAG, String.format(
@@ -582,8 +516,6 @@ object RadioEngine {
                         receiver.rds.pi and 0xFFFF, receiver.rds.ps, receiver.rds.tp, receiver.rds.ta,
                         receiver.audioRatioDb(audioMark), receiver.snrDb(audioMark), liveMark, mode(), cpuLoad * 100, leveller.logText(), driverLog()))
                     audioMark = receiver.audioSnapshot()
-                    busyNs = 0; blocks = 0; lastLog = now
-                    notifyListeners()
                 }
             }
         } catch (e: Exception) {
@@ -593,14 +525,11 @@ object RadioEngine {
                 state = State.ERROR
             }
         } finally {
-            synchronized(outLock) { out = null }
-            try { socket?.close() } catch (_: Exception) {}
-            socket = null
             usbConn?.let { c ->
                 UsbSdrNative.close()
                 try { c.close() } catch (_: Exception) {}
                 usbConn = null
-                Log.i(TAG, "built-in driver: dongle released")
+                Log.i(TAG, "driver: dongle released")
             }
             dabAudio?.let { it.join(1000); dabAudio = null }
             audioTrack = null

@@ -37,9 +37,7 @@ file(GLOB BACKEND_FILES ${W}/backend/*.cpp)
 add_library(carpidab SHARED
     carpi_dab.cpp
     ${BACKEND_FILES}
-    ${W}/various/Socket.cpp ${W}/various/channels.cpp ${W}/various/fft.cpp
-    ${W}/various/profiling.cpp ${W}/various/wavfile.c
-    ${W}/input/rtl_tcp.cpp ${W}/input/software_agc.cpp
+    ${W}/various/channels.cpp ${W}/various/fft.cpp ${W}/various/profiling.cpp
     ${W}/libs/fec/decode_rs_char.c ${W}/libs/fec/encode_rs_char.c ${W}/libs/fec/init_rs_char.c
     ${W}/libs/kiss_fft/kiss_fft.c
     ${MPG123_FILES} ${FAAD_FILES})
