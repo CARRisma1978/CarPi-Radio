@@ -311,14 +311,18 @@ class RadioService : Service() {
                 setColor(android.graphics.Color.argb(240, 16, 18, 22))
                 setStroke(dp(3), amber); cornerRadius = dp(16).toFloat()
             }
+            // Build 42: one line, shrunk to fit the box (build 41 cut it to "TRAFFIC ANN")
             addView(android.widget.TextView(this@RadioService).apply {
-                text = "TRAFFIC ANNOUNCEMENT"; setTextColor(amber); textSize = 34f
+                text = "TRAFFIC ANNOUNCEMENT"; setTextColor(amber); textSize = 32f; maxLines = 1
                 typeface = android.graphics.Typeface.DEFAULT_BOLD; gravity = android.view.Gravity.CENTER
-            })
+                setAutoSizeTextTypeUniformWithConfiguration(14, 32, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+            }, android.widget.LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
             addView(android.widget.TextView(this@RadioService).apply {
-                text = station; setTextColor(android.graphics.Color.WHITE); textSize = 26f
+                text = station; setTextColor(android.graphics.Color.WHITE); textSize = 26f; maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
                 gravity = android.view.Gravity.CENTER; setPadding(0, dp(6), 0, dp(14))
-            })
+            }, android.widget.LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(android.widget.Button(this@RadioService).apply {
                 text = "Skip"; textSize = 22f; isAllCaps = false
                 setOnClickListener {
@@ -328,8 +332,10 @@ class RadioService : Service() {
                 }
             }, android.widget.LinearLayout.LayoutParams(dp(220), dp(64)))
         }
+        // fixed width so the heading always has room: 640 dp, or the screen less a margin
+        val width = minOf(dp(640), resources.displayMetrics.widthPixels - dp(48))
         val lp = android.view.WindowManager.LayoutParams(
-            android.view.WindowManager.LayoutParams.WRAP_CONTENT,
+            width,
             android.view.WindowManager.LayoutParams.WRAP_CONTENT,
             if (Build.VERSION.SDK_INT >= 26) android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
             else @Suppress("DEPRECATION") android.view.WindowManager.LayoutParams.TYPE_PHONE,

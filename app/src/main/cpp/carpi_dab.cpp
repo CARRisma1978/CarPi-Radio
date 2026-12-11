@@ -740,6 +740,7 @@ std::string scanChannelCore(int freqHz) {
     g_input.clearStats();
 
     std::string result;
+    int firstFibMs = -1;
     {
         RadioReceiver rx(g_ctl, g_input, dabOptions());
         rx.restart(true);   // scan mode: reports signal presence quickly
@@ -749,8 +750,14 @@ std::string scanChannelCore(int freqHz) {
         // welle.io's signal detection also fires on some empty channels (build 19:
         // 28 false hits, all with 0 good FIBs), so a channel only counts once a
         // FIB has passed its CRC.
+        // Build 42: the wait for the first good FIB was 4 s, which every empty channel
+        // paid in full (34 of 38 channels in London). Ensembles found so far sent
+        // their first good FIB well within that, so 2 s; fib1 in the log shows how long.
+        auto tSig = std::chrono::steady_clock::now();
         bool fibSeen = g_ctl.signal.load() == 1 &&
-                       waitFor([] { return g_ctl.fibOk.load() > 0; }, 4000);
+                       waitFor([] { return g_ctl.fibOk.load() > 0; }, 2000);
+        if (fibSeen) firstFibMs = (int)std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - tSig).count();
         if (fibSeen) {
             waitFor([&] { return !rx.getServiceList().empty(); }, 8000);
             if (!g_cancel && !rx.getServiceList().empty())
@@ -775,8 +782,8 @@ std::string scanChannelCore(int freqHz) {
     }
     // Always report the input check, also for "no signal" (Kotlin: before the first ';;').
     char diag[200];
-    std::snprintf(diag, sizeof diag, "%s sync %d snr %.1f fib %d/%d", g_input.stats().c_str(),
-                  g_ctl.signal.load(), g_ctl.snr.load(), g_ctl.fibOk.load(), g_ctl.fibBad.load());
+    std::snprintf(diag, sizeof diag, "%s sync %d snr %.1f fib %d/%d fib1 %d ms", g_input.stats().c_str(),
+                  g_ctl.signal.load(), g_ctl.snr.load(), g_ctl.fibOk.load(), g_ctl.fibBad.load(), firstFibMs);
     return std::string(diag) + ";;" + result;
 }
 

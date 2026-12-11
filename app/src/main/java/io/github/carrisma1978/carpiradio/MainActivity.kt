@@ -522,7 +522,10 @@ class MainActivity : Activity() {
                 RadioEngine.simulateDabTa()
                 Toast.makeText(this, "DAB TP now, traffic announcement in 10 s for 30 s", Toast.LENGTH_LONG).show()
             }
-        }.apply { layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)) })
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56))
+                .apply { topMargin = dp(12) }
+        })
 
         box.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL

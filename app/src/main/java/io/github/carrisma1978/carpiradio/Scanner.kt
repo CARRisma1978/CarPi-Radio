@@ -180,7 +180,8 @@ object Scanner {
                     val hz = DabNative.channelFrequency(ch)
                     onProgress("Channel $ch (${n + 1} of ${names.size}), ${found.size} stations found…")
                     RadioEngine.tuneRaw(hz)
-                    Thread.sleep(retuneHoldMs())          // old channel's buffered samples
+                    // Build 42: no separate wait here; dabSetGain waits for the old
+                    // channel's buffered samples before its first measurement (saves ~1 s a channel).
                     dabSetGain(ch)
                     if (cancelled) break
                     val ts = System.currentTimeMillis()
