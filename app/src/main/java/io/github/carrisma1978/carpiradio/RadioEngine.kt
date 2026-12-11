@@ -40,6 +40,8 @@ object RadioEngine {
     @Volatile var cpuLoad = 0f; private set
 
     val receiver = FmReceiver()
+    /** Build 57: automatic volume levelling (FM and DAB to the same loudness). */
+    val leveller = io.github.carrisma1978.carpiradio.dsp.Leveller()
     private var thread: Thread? = null
     private var socket: Socket? = null
     private var out: OutputStream? = null
@@ -105,7 +107,7 @@ object RadioEngine {
     @Volatile private var markReset = true
 
     /** Forget the measurement (new station): the bar disappears until it is measured again. */
-    fun resetLiveMark() { markReset = true; liveMark = -1; liveSnr = Float.NaN }
+    fun resetLiveMark() { markReset = true; liveMark = -1; liveSnr = Float.NaN; leveller.stationChanged() }
 
     private fun updateLiveMark(scanSink: Boolean) {
         if (markReset) { fmMarks.clear(); dabMarks.clear(); markReset = false }
@@ -215,6 +217,7 @@ object RadioEngine {
 
     fun setDuck(d: Boolean) {
         duck = d
+        leveller.frozen = d
         receiver.volume = if (d) 0.3f else 1.0f
     }
 
@@ -242,6 +245,7 @@ object RadioEngine {
                 val n = DabNative.readAudio(dabPcm, receiver.volume)
                 if (n > 0) {
                     if (trackPaused) { t.play(); trackPaused = false }
+                    leveller.process(dabPcm, n)
                     t.write(dabPcm, 0, n)                    // blocks until the track has room
                 } else Thread.sleep(10)
             }
@@ -560,6 +564,7 @@ object RadioEngine {
                     if (!trackPaused) { track.pause(); track.flush(); trackPaused = true }
                 } else if (n > 0) {
                     if (trackPaused) { track.play(); trackPaused = false }
+                    leveller.process(pcm, n)
                     track.write(pcm, 0, n)
                 }
 
@@ -567,15 +572,15 @@ object RadioEngine {
                 if (now - lastLog >= 5000) {
                     cpuLoad = busyNs / 1e9f / (blocks * 0.02f)
                     val ds = dabStation
-                    if (ds != null) Log.i(TAG, "dab %s %s %s: %s mode=%s cpu=%.0f%% | %s | track under %d | mark %d | %s".format(
+                    if (ds != null) Log.i(TAG, "dab %s %s %s: %s mode=%s cpu=%.0f%% | %s | track under %d | mark %d | %s | %s".format(
                         ds.channel, Integer.toHexString(ds.sid), ds.name, DabNative.playStatus(), mode(),
-                        cpuLoad * 100, DabNative.audioStats(), track.underrunCount, liveMark, driverLog()))
+                        cpuLoad * 100, DabNative.audioStats(), track.underrunCount, liveMark, leveller.logText(), driverLog()))
                     else Log.i(TAG, String.format(
-                        "f=%.2f MHz sig=%.1f dB pilot=%.3f stereo=%b rds sync=%b good=%d bad=%d pi=%04X ps='%s' tp=%b ta=%b audio=%.1f dB snr=%.1f dB mark %d mode=%s cpu=%.0f%% | %s",
+                        "f=%.2f MHz sig=%.1f dB pilot=%.3f stereo=%b rds sync=%b good=%d bad=%d pi=%04X ps='%s' tp=%b ta=%b audio=%.1f dB snr=%.1f dB mark %d mode=%s cpu=%.0f%% | %s | %s",
                         frequencyHz / 1e6, receiver.signalDb, receiver.pilotLevel, receiver.stereo,
                         receiver.rds.synced, receiver.rds.goodBlocks, receiver.rds.badBlocks,
                         receiver.rds.pi and 0xFFFF, receiver.rds.ps, receiver.rds.tp, receiver.rds.ta,
-                        receiver.audioRatioDb(audioMark), receiver.snrDb(audioMark), liveMark, mode(), cpuLoad * 100, driverLog()))
+                        receiver.audioRatioDb(audioMark), receiver.snrDb(audioMark), liveMark, mode(), cpuLoad * 100, leveller.logText(), driverLog()))
                     audioMark = receiver.audioSnapshot()
                     busyNs = 0; blocks = 0; lastLog = now
                     notifyListeners()

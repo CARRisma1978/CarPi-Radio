@@ -19,6 +19,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.util.Log
+import android.view.KeyEvent
 import android.widget.Toast
 
 /**
@@ -91,6 +92,20 @@ class RadioService : Service() {
                 override fun onStop() = stopRadio()
                 override fun onSkipToNext() = step(+1)
                 override fun onSkipToPrevious() = step(-1)
+                override fun onFastForward() = seek(+1)
+                override fun onRewind() = seek(-1)
+                override fun onMediaButtonEvent(intent: Intent): Boolean {
+                    @Suppress("DEPRECATION")
+                    val ev = intent.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT)
+                        ?: return super.onMediaButtonEvent(intent)
+                    if (ev.action == KeyEvent.ACTION_DOWN && ev.repeatCount == 0)
+                        Log.i(RadioEngine.TAG, "media key ${KeyEvent.keyCodeToString(ev.keyCode)}")
+                    if (ev.keyCode == KeyEvent.KEYCODE_MEDIA_RECORD) {   // steering wheel Mode (long): FM <-> DAB
+                        if (ev.action == KeyEvent.ACTION_DOWN && ev.repeatCount == 0) switchBand()
+                        return true
+                    }
+                    return super.onMediaButtonEvent(intent)
+                }
             })
             setSessionActivity(PendingIntent.getActivity(this@RadioService, 0,
                 Intent(this@RadioService, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
@@ -134,6 +149,28 @@ class RadioService : Service() {
             .build()
 
         synchronized(RadioEngine.listeners) { RadioEngine.listeners.add(listener) }
+        RadioEngine.leveller.enabled = presets.levelling
+
+        // Ignition off: the CarPiHAT script shuts Android down about 10 s later.
+        val filter = android.content.IntentFilter(Intent.ACTION_SHUTDOWN)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(shutdownReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        else registerReceiver(shutdownReceiver, filter)
+    }
+
+    /**
+     * Android is shutting down (ignition off): save the station to disk at once, so the
+     * radio comes back on the same FM frequency or DAB station next time, and release the
+     * dongle cleanly before the power goes.
+     */
+    private val shutdownReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            if (!RadioEngine.isRunning) return
+            val dab = RadioEngine.dabStation
+            val f = RadioEngine.frequencyHz
+            presets.saveNow(f, dab)
+            Log.i(RadioEngine.TAG, "shutdown: saved ${if (dab != null) "DAB ${dab.name}" else "FM ${formatMhz(f)}"}, stopping the radio")
+            stopRadio()
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -197,6 +234,49 @@ class RadioService : Service() {
         RadioEngine.tune(next)
         presets.lastFrequency = next
         refresh()
+    }
+
+    /** Steering wheel Ch+/Ch- held: FM = seek, DAB = next / previous station in the DAB list. */
+    private fun seek(dir: Int) {
+        if (Scanner.busy || !RadioEngine.isRunning) return
+        val dab = RadioEngine.dabStation
+        if (dab != null) {
+            val next = presets.dabListNeighbour(dab, dir) ?: return
+            Log.i(RadioEngine.TAG, "media key ${if (dir > 0) "fast-forward" else "rewind"}: DAB list ${next.name}")
+            Scanner.dabPlay(next) { err ->
+                if (err == null) presets.lastDab = next else toast("DAB: ${next.name} failed: $err")
+                main.post { refresh() }
+            }
+            return
+        }
+        Log.i(RadioEngine.TAG, "media key ${if (dir > 0) "fast-forward" else "rewind"}: seek")
+        Scanner.seek(dir, presets.scanFloor.takeIf { !it.isNaN() }) { f ->
+            main.post {
+                if (f != null) presets.lastFrequency = f else toast("No station found")
+                refresh()
+            }
+        }
+    }
+
+    /** Steering wheel Mode held: FM <-> DAB (DAB = the last DAB station played). */
+    private fun switchBand() {
+        if (Scanner.busy || !RadioEngine.isRunning) return
+        if (RadioEngine.dabStation != null) {
+            Log.i(RadioEngine.TAG, "media key band: FM")
+            presets.lastDab = null
+            RadioEngine.leaveDab()
+            presets.lastFrequency = RadioEngine.frequencyHz
+            refresh()
+            return
+        }
+        val st = presets.dabRecent ?: (0 until Presets.COUNT).firstNotNullOfOrNull { presets.dab(it) }
+            ?: presets.dabStations.firstOrNull()
+        if (st == null) { toast("No DAB stations yet: scan DAB first"); return }
+        Log.i(RadioEngine.TAG, "media key band: DAB ${st.name}")
+        Scanner.dabPlay(st) { err ->
+            if (err == null) presets.lastDab = st else toast("DAB: ${st.name} failed: $err")
+            main.post { refresh() }
+        }
     }
 
     private fun stopRadio() {
@@ -434,7 +514,8 @@ class RadioService : Service() {
             session.setPlaybackState(PlaybackState.Builder()
                 .setActions(PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
                     PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_STOP or
-                    PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS)
+                    PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or
+                    PlaybackState.ACTION_FAST_FORWARD or PlaybackState.ACTION_REWIND)
                 .setState(st, PlaybackState.PLAYBACK_POSITION_UNKNOWN, 1f)
                 .build())
             lastState = st
@@ -480,6 +561,7 @@ class RadioService : Service() {
     }
 
     override fun onDestroy() {
+        try { unregisterReceiver(shutdownReceiver) } catch (_: Exception) {}
         synchronized(RadioEngine.listeners) { RadioEngine.listeners.remove(listener) }
         hideTrafficBanner()
         RadioEngine.stop()

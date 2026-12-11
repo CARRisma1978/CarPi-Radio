@@ -537,6 +537,17 @@ class MainActivity : Activity() {
             setOnCheckedChangeListener { _, on -> presets.fullScreen = on; applyFullScreen() }
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)))
 
+        box.addView(Switch(this).apply {
+            text = "Volume levelling (all stations, FM and DAB, at the same loudness)"
+            setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            isChecked = presets.levelling
+            setOnCheckedChangeListener { _, on ->
+                presets.levelling = on
+                RadioEngine.leveller.enabled = on
+                Log.i(RadioEngine.TAG, "volume levelling ${if (on) "on" else "off"}")
+            }
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)))
+
         fun small(text: String, onClick: () -> Unit) = button(text, 1f, onClick).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
             setPadding(dp(4), 0, dp(4), 0)
@@ -753,6 +764,7 @@ class MainActivity : Activity() {
             val text = contentResolver.openInputStream(uri)!!.use { it.readBytes().toString(Charsets.UTF_8) }
             val n = presets.importText(text)
             RadioEngine.receiver.stereoAllowed = !presets.forceMono
+            RadioEngine.leveller.enabled = presets.levelling
             applyBackground()
             applyFullScreen()
             refresh()

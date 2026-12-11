@@ -85,6 +85,27 @@ class Presets(context: Context) {
         get() = prefs.getBoolean("fullScreen", false)
         set(v) = prefs.edit().putBoolean("fullScreen", v).apply()
 
+    /** Build 57: automatic volume levelling (on by default). */
+    var levelling: Boolean
+        get() = prefs.getBoolean("levelling", true)
+        set(v) = prefs.edit().putBoolean("levelling", v).apply()
+
+    /** Saves the station to come back to, written to disk at once (shutdown). */
+    fun saveNow(freqHz: Int, dab: io.github.carrisma1978.carpiradio.dab.DabStation?) {
+        val e = prefs.edit().putInt("lastFreq", freqHz)
+        e.putString("lastDab", dab?.encode() ?: "")
+        if (dab != null) e.putString("dabRecent", dab.encode())
+        e.commit()
+    }
+
+    /** Next / previous station in the DAB list (scan order, wraps); first one if [cur] isn't in it. */
+    fun dabListNeighbour(cur: io.github.carrisma1978.carpiradio.dab.DabStation?, dir: Int): io.github.carrisma1978.carpiradio.dab.DabStation? {
+        val list = dabStations
+        if (list.isEmpty()) return null
+        val i = list.indexOfFirst { cur != null && it.sid == cur.sid && it.channel == cur.channel }
+        return if (i < 0) list.first() else list[((i + dir) % list.size + list.size) % list.size]
+    }
+
     var forceMono: Boolean
         get() = prefs.getBoolean("mono", false)
         set(v) = prefs.edit().putBoolean("mono", v).apply()
@@ -144,6 +165,7 @@ class Presets(context: Context) {
         append("background=#%06X\n".format(background))
         append("mono=${if (forceMono) 1 else 0}\n")
         append("fullscreen=${if (fullScreen) 1 else 0}\n")
+        append("levelling=${if (levelling) 1 else 0}\n")
         for (i in 0 until COUNT) {
             val f = this@Presets.get(i)
             append("preset${i + 1}=")
@@ -171,6 +193,7 @@ class Presets(context: Context) {
                     key == "background" -> { background = value.removePrefix("#").toInt(16); n++ }
                     key == "mono" -> { forceMono = value == "1"; n++ }
                     key == "fullscreen" -> { fullScreen = value == "1"; n++ }
+                    key == "levelling" -> { levelling = value == "1"; n++ }
                     key.startsWith("dab_preset") -> {
                         val i = key.removePrefix("dab_preset").toInt() - 1
                         if (i in 0 until COUNT) {
