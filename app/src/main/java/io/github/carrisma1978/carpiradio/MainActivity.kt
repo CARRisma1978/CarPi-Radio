@@ -1170,20 +1170,6 @@ class MainActivity : Activity() {
         playDab(next)
     }
 
-    /** "MPEG 1.0 Layer II, 48 kHz Joint Stereo @ 128 kbit/s 48000 Hz" -> "MP2 128 kbit/s". */
-    private fun shortMode(m: String): String {
-        if (m.isBlank() || m.trim().startsWith("0 Hz")) return "starting…"
-        val codec = when {
-            m.contains("Layer II") -> "MP2"
-            m.contains("HE-AAC v2") -> "DAB+ HE-AAC v2"
-            m.contains("HE-AAC") -> "DAB+ HE-AAC"
-            m.contains("AAC") -> "DAB+ AAC"
-            else -> m.substringBefore(",").trim()
-        }
-        val rate = Regex("(\\d+) kbit/s").find(m)?.groupValues?.get(1)
-        return if (rate != null) "$codec $rate kbit/s" else codec
-    }
-
     private fun currentFreq() = if (RadioEngine.isRunning) RadioEngine.frequencyHz else presets.lastFrequency
 
     private fun refresh() {
@@ -1234,7 +1220,7 @@ class MainActivity : Activity() {
             st == RadioEngine.State.ERROR -> "Error: ${RadioEngine.error}"
             st == RadioEngine.State.STOPPED -> "Stopped: tap a preset or FM / DAB to play"
             st == RadioEngine.State.CONNECTING -> "Connecting to the SDR dongle…"
-            dab != null -> "DAB  ·  $what  ·  " + shortMode(ds.getOrElse(0) { "" }) +
+            dab != null -> "DAB  ·  $what  ·  " + io.github.carrisma1978.carpiradio.dab.shortMode(ds.getOrElse(0) { "" }) +
                 (if (RadioEngine.dabTp) "  ·  TP" else "")
             else -> "FM  ·  $what  ·  " + (if (rx.stereo && rx.stereoAllowed) "Stereo" else "Mono") +
                 (if (rx.rds.tp) "  ·  TP" else "")

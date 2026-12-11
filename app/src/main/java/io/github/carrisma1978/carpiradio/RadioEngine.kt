@@ -206,6 +206,7 @@ object RadioEngine {
         dabStation = st
         dabPlaying = true
         audioHoldUntilNs = 0
+        DabNative.audioStats()          // starts the audio / IQ rate counts from now (log)
         if (dabAudio == null) dabAudio = Thread({ dabAudioLoop() }, "CarPiRadio-dab-audio").also { it.start() }
         notifyListeners()
     }
@@ -295,8 +296,10 @@ object RadioEngine {
         notifyListeners()
     }
 
-    fun mode(): String = when {
-        dabStation != null -> "dab"
+    fun mode(): String = if (dabStation != null) "dab" else playMode()
+
+    /** play / paused / muted / standby / ta / scan (FM or DAB). */
+    private fun playMode(): String = when {
         scanning -> "scan"
         taActive -> "ta"
         standby -> "standby"
@@ -402,14 +405,14 @@ object RadioEngine {
     private fun logSummary(ds: DabStation?, underruns: Int) {
         if (ds != null) {
             val p = DabNative.playStatus().split('|')
-            Log.i(TAG, "DAB %s %s %s: %s, mark %d (%s), errors %s | %s | track under %d | %s | cpu %.0f%% %s".format(
-                ds.channel, ds.name, mode(), p.getOrElse(0) { "" }, liveMark, p.getOrElse(2) { "" },
-                p.getOrElse(1) { "" }.removePrefix("frame "), DabNative.audioStats(), underruns,
+            Log.i(TAG, "DAB %s %s %s: %s, mark %d (%s), errors: %s | %s | track under %d | %s | cpu %.0f%% %s".format(
+                ds.channel, ds.name, playMode(), io.github.carrisma1978.carpiradio.dab.shortMode(p.getOrElse(0) { "" }),
+                liveMark, p.getOrElse(2) { "" }, p.getOrElse(1) { "" }, DabNative.audioStats(), underruns,
                 leveller.logText(), cpuLoad * 100, driverLog()))
         } else {
             val r = receiver.rds
             Log.i(TAG, "FM %.2f '%s' %s: %s, mark %d (snr %.0f dB), rds %d/%d%s | %s | cpu %.0f%% %s".format(
-                frequencyHz / 1e6, r.ps, mode(), if (receiver.stereo) "stereo" else "mono", liveMark, liveSnr,
+                frequencyHz / 1e6, r.ps, playMode(), if (receiver.stereo) "stereo" else "mono", liveMark, liveSnr,
                 r.goodBlocks, r.badBlocks, if (r.tp) ", TP" else "", leveller.logText(), cpuLoad * 100, driverLog()))
         }
     }
