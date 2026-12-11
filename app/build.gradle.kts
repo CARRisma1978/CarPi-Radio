@@ -1,7 +1,13 @@
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+val buildDate: String = LocalDate.now().format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.UK))
 
 android {
     namespace = "io.github.carrisma1978.carpiradio"
@@ -13,9 +19,9 @@ android {
         targetSdk = 34
         // CI builds use 100 + run number so they always install over local builds (versionCode 2).
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toInt()?.plus(100) ?: 2
-        versionName = "0." + (System.getenv("GITHUB_RUN_NUMBER") ?: "0")
-        buildConfigField("String", "BUILD_DATE", "\"" +
-            java.time.LocalDate.now().format(java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy", java.util.Locale.UK)) + "\"")
+        // Version 1.0 + build number, e.g. build 52 -> "1.052"
+        versionName = "1.0" + (System.getenv("GITHUB_RUN_NUMBER") ?: "0")
+        buildConfigField("String", "BUILD_DATE", "\"$buildDate\"")
 
         // DAB decoder (welle.io, C++). The Pi 4 runs 64-bit Android only.
         ndk { abiFilters += "arm64-v8a" }
