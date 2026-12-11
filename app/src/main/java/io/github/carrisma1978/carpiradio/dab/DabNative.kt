@@ -43,6 +43,8 @@ object DabNative {
     external fun playStatus(): String
     /** Log only: decode speed, audio buffer, underruns, IQ rate and drops. */
     external fun audioStats(): String
+    /** TEST: {FIB ok total, FIB bad total, SNR x 10} (screen refresh A/B test). */
+    external fun fibCounts(): IntArray
     /** Announcements of the service playing: {ASu flags (FIG 0/18), active ASw flags (FIG 0/19,
      *  seen in the last 3 s), subchannel carrying it (-1), own subchannel, subchannel decoded}. */
     external fun announcements(): IntArray

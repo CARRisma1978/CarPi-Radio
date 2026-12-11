@@ -706,6 +706,14 @@ JNI(jstring, playStatus)(JNIEnv* env, jobject) {
     return env->NewStringUTF((std::string(buf) + dls).c_str());
 }
 
+// TEST (screen refresh A/B test): {FIB ok total, FIB bad total, SNR x 10}.
+JNI(jintArray, fibCounts)(JNIEnv* env, jobject) {
+    jint v[3] = {g_ctl.fibOk.load(), g_ctl.fibBad.load(), (jint)std::lround(g_ctl.snr.load() * 10)};
+    jintArray a = env->NewIntArray(3);
+    env->SetIntArrayRegion(a, 0, 3, v);
+    return a;
+}
+
 // Log only: "fib 98/2 | audio 98% buf 420 ms | iq 2048 kS/s fill 35 ms drop 0" (fib = FIB CRC ok/bad since the last call)
 // audio % = decoded audio per second of wall time since the last call (100% = real time).
 JNI(jstring, audioStats)(JNIEnv* env, jobject) {
