@@ -77,6 +77,31 @@ class FmReceiver {
     @Volatile var rdsHoldUntilNs = 0L
     @Volatile var stereo = false; private set
     @Volatile var pilotLevel = 0f; private set
+
+    // Build 43: programme-audio check for the scan/seek (see audioRatioDb). Running sums of
+    // the demodulated signal's low band and very high band, never reset (DSP thread only).
+    @Volatile private var audLowSum = 0.0
+    @Volatile private var audHighSum = 0.0
+    private var audLp = 0f
+    private var audX1 = 0f
+    private var audX2 = 0f
+    private val audAlpha = (1.0 - exp(-2 * PI * 4000.0 / IF_RATE)).toFloat()
+
+    /** Start point for [audioRatioDb]. */
+    fun audioSnapshot() = doubleArrayOf(audLowSum, audHighSum)
+
+    /**
+     * Low band (one-pole low-pass at 4 kHz) over very high band (second difference, which
+     * weights 60-144 kHz most) of the discriminator output since [from], in dB. Broadcast
+     * audio sits low; FM noise (no station, or an unmodulated interference carrier) rises
+     * with frequency. White noise gives about -21 dB.
+     */
+    fun audioRatioDb(from: DoubleArray): Float {
+        val lo = audLowSum - from[0]
+        val hi = audHighSum - from[1]
+        if (hi <= 0.0) return -99f
+        return (10 * log10(lo / hi + 1e-12)).toFloat()
+    }
     @Volatile var signalDb = -99f; private set
     @Volatile var dbgErr = 0f
     @Volatile var dbgNcoFreq = 0.0
@@ -147,6 +172,8 @@ class FmReceiver {
         var pi0 = prevI
         var pq0 = prevQ
         var ifPow = 0.0
+        var aLo = 0.0
+        var aHi = 0.0
         for (k in 0 until nIf) {
             val i = ifI[k]
             val q = ifQ[k]
@@ -156,6 +183,11 @@ class FmReceiver {
             pi0 = i; pq0 = q
             val x = atan2(im, re) * demodGain
             comp[k] = x
+            audLp += audAlpha * (x - audLp)
+            val d2 = x - 2f * audX1 + audX2
+            audX2 = audX1; audX1 = x
+            aLo += (audLp * audLp).toDouble()
+            aHi += (d2 * d2).toDouble()
 
             // pilot: mix with NCO, two one-pole low-pass stages
             val c1 = Trig.cosC(ncoPhase)
@@ -180,6 +212,7 @@ class FmReceiver {
             r57Q[k] = -x * Trig.sinC(p3)
         }
         prevI = pi0; prevQ = pq0
+        audLowSum += aLo; audHighSum += aHi
         dbgErr = Trig.fastAtan2(pQ2, pI2)
         dbgNcoFreq = ncoFreq
 

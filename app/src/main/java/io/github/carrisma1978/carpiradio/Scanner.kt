@@ -31,6 +31,15 @@ object Scanner {
     // ~0.025, enough to flicker the playback "stereo" flag. Station checks use the average.
     private const val PILOT_STATION = 0.025f
     private const val KEEP_DB = 15f            // keep a peak with no pilot/RDS only if this strong
+    /**
+     * Build 43: a peak kept only for its level must also carry programme audio. Ratio of the
+     * demodulated signal's low band (< ~4 kHz) to its very high band (second difference,
+     * mostly 60-144 kHz). Simulated: station +3 dB (30 dB SNR), -4 dB (15 dB SNR), -10 dB
+     * (8 dB SNR); no station -21 dB; unmodulated carrier -34 dB (FM noise rises with
+     * frequency). See FmReceiver.audioRatioDb.
+     */
+    private const val AUDIO_MIN_DB = -12f
+    private const val DAB_TRIES = 3
     private const val SPAN_HZ = 550_000        // channels used each side of the tuner centre
     private const val TAG = RadioEngine.TAG
     private const val DAB_RATE = 2_048_000     // DAB needs exactly 2.048 MS/s
@@ -43,7 +52,8 @@ object Scanner {
     fun channelFreq(i: Int) = Presets.FM_MIN + i * Presets.STEP
     fun channelOf(hz: Int) = (hz - Presets.FM_MIN + Presets.STEP / 2) / Presets.STEP
 
-    data class Station(val freqHz: Int, val level: Float, val stereo: Boolean, val tp: Boolean, val ps: String)
+    data class Station(val freqHz: Int, val level: Float, val stereo: Boolean, val tp: Boolean, val ps: String,
+                       val audioDb: Float = 0f)   // audioDb: scan check only, not saved
 
     /** Live scan picture for the graph. Kinds: 0 none, 1 candidate (checking), 2 mono, 3 stereo, 4 rejected. */
     class Picture {
@@ -60,6 +70,9 @@ object Scanner {
 
     /** Latest full-scan picture (also shown in the station list). */
     @Volatile var picture = Picture(); private set
+
+    /** Shown on screen while a weak DAB station is being tried again ("" otherwise). */
+    @Volatile var retryText = ""
 
     fun cancel() { cancelled = true; if (DabNative.loaded) DabNative.cancel() }
 
@@ -121,15 +134,15 @@ object Scanner {
                     pic.current = ch
                     onUpdate()
                     val st = probe(channelFreq(ch), pic.level[ch]) ?: break
-                    if (st.stereo || st.ps.isNotBlank() || st.level >= KEEP_DB) {
+                    if (st.stereo || st.ps.isNotBlank() || (st.level >= KEEP_DB && st.audioDb >= AUDIO_MIN_DB)) {
                         found.add(st)
                         pic.kind[ch] = if (st.stereo) 3 else 2
                         pic.name[ch] = st.ps.trim().ifEmpty { null }
                     } else {
                         pic.kind[ch] = 4
                     }
-                    Log.i(TAG, "scan %s: level=%.1f stereo=%b tp=%b ps='%s' -> %s".format(
-                        formatMhz(st.freqHz), st.level, st.stereo, st.tp, st.ps,
+                    Log.i(TAG, "scan %s: level=%.1f stereo=%b tp=%b ps='%s' audio=%.1f dB -> %s".format(
+                        formatMhz(st.freqHz), st.level, st.stereo, st.tp, st.ps, st.audioDb,
                         if (pic.kind[ch] == 4) "rejected" else "kept"))
                     onUpdate()
                 }
@@ -247,16 +260,29 @@ object Scanner {
                 RadioEngine.spectrumSink = null
                 if (!cancelled) {
                     RadioEngine.enterDab(st)
-                    val t0 = System.currentTimeMillis()
-                    err = DabNative.play(st.freqHz, st.sid).ifEmpty { null }
-                    Log.i(TAG, "dab play ${st.name}: ${err ?: "started"} (${System.currentTimeMillis() - t0} ms)")
-
+                    // Build 43: a weak station gets up to DAB_TRIES attempts (each up to 15 s
+                    // for the service) with a fresh gain check in between, instead of one.
+                    for (attempt in 1..DAB_TRIES) {
+                        if (attempt > 1) {
+                            retryText = "Weak signal: trying ${st.name} again ($attempt of $DAB_TRIES)…"
+                            RadioEngine.notifyListeners()
+                            Log.i(TAG, "dab play ${st.name}: try $attempt of $DAB_TRIES")
+                            dabSetGain(st.channel)     // the read loop keeps feeding IQ in DAB mode
+                            if (cancelled) { err = "cancelled"; break }
+                        }
+                        val t0 = System.currentTimeMillis()
+                        err = DabNative.play(st.freqHz, st.sid).ifEmpty { null }
+                        Log.i(TAG, "dab play ${st.name}: ${err ?: "started"} (${System.currentTimeMillis() - t0} ms)" +
+                            if (attempt > 1) " [try $attempt]" else "")
+                        if (err == null || cancelled) break
+                    }
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "dab play failed", e)
                 err = e.message ?: "error"
             } finally {
                 RadioEngine.spectrumSink = null
+                retryText = ""
                 busy = false
                 if (err != null) {
                     if (RadioEngine.dabStation != null) RadioEngine.leaveDab()
@@ -495,6 +521,7 @@ object Scanner {
         val settle = if (latencies.isEmpty()) 15 else latencies.sorted()[latencies.size / 2] * 3 / 2 + 3
         if (!waitBlocks(settle)) return null
         rx.resetStation()
+        val a0 = rx.audioSnapshot()
         var pilotSum = 0f
         var checks = 0
         while (checks < 10) {                     // 10 x 100 ms
@@ -504,9 +531,10 @@ object Scanner {
         rx.rdsOnly = false
         val pilot = pilotSum / checks
         val stereo = pilot >= PILOT_STATION
-        val ok = stereo || levelDb >= KEEP_DB
-        Log.i(TAG, "seek check %s: level=%.1f dB pilot=%.3f stereo=%b -> %s".format(
-            formatMhz(hz), levelDb, pilot, stereo, if (ok) "station" else "skipped"))
+        val audio = rx.audioRatioDb(a0)
+        val ok = stereo || (levelDb >= KEEP_DB && audio >= AUDIO_MIN_DB)
+        Log.i(TAG, "seek check %s: level=%.1f dB pilot=%.3f audio=%.1f dB stereo=%b -> %s".format(
+            formatMhz(hz), levelDb, pilot, audio, stereo, if (ok) "station" else "skipped"))
         return ok
     }
 
@@ -517,6 +545,7 @@ object Scanner {
         val settle = if (latencies.isEmpty()) 15 else latencies.sorted()[latencies.size / 2] * 3 / 2 + 3
         if (!waitBlocks(settle)) return null
         rx.resetStation()
+        val a0 = rx.audioSnapshot()
         var pilotSum = 0f
         var blocks = 0
         // up to 1.5 s to find a pilot or RDS; if RDS is there, up to 6 s more for the name
@@ -530,8 +559,9 @@ object Scanner {
             if (blocks >= 375) break
         }
         val pilot = pilotSum / (blocks / 5)
-        Log.i(TAG, "probe %s: pilot=%.3f".format(formatMhz(hz), pilot))
-        return Station(hz, level, pilot >= PILOT_STATION, rx.rds.tp, rx.rds.ps.trim())
+        val audio = rx.audioRatioDb(a0)
+        Log.i(TAG, "probe %s: pilot=%.3f audio=%.1f dB".format(formatMhz(hz), pilot, audio))
+        return Station(hz, level, pilot >= PILOT_STATION, rx.rds.tp, rx.rds.ps.trim(), audio)
     }
 
     /** Averaged power spectrum of the raw IQ (fed on the DSP thread). */

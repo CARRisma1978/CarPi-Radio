@@ -80,7 +80,9 @@ object RadioEngine {
     /** Listeners are called on the radio thread - post to the UI thread yourself. */
     val listeners = mutableListOf<() -> Unit>()
 
-    private fun notifyListeners() {
+    private var audioMark = DoubleArray(2)   // FM log line: audio check over the last 5 s
+
+    fun notifyListeners() {
         synchronized(listeners) { listeners.toList() }.forEach {
             try { it() } catch (e: Exception) { Log.w(TAG, "listener", e) }
         }
@@ -399,11 +401,12 @@ object RadioEngine {
                         ds.channel, Integer.toHexString(ds.sid), ds.name, DabNative.playStatus(), mode(),
                         cpuLoad * 100, DabNative.audioStats(), track.underrunCount))
                     else Log.i(TAG, String.format(
-                        "f=%.2f MHz sig=%.1f dB pilot=%.3f stereo=%b rds sync=%b good=%d bad=%d pi=%04X ps='%s' tp=%b ta=%b mode=%s cpu=%.0f%%",
+                        "f=%.2f MHz sig=%.1f dB pilot=%.3f stereo=%b rds sync=%b good=%d bad=%d pi=%04X ps='%s' tp=%b ta=%b audio=%.1f dB mode=%s cpu=%.0f%%",
                         frequencyHz / 1e6, receiver.signalDb, receiver.pilotLevel, receiver.stereo,
                         receiver.rds.synced, receiver.rds.goodBlocks, receiver.rds.badBlocks,
                         receiver.rds.pi and 0xFFFF, receiver.rds.ps, receiver.rds.tp, receiver.rds.ta,
-                        mode(), cpuLoad * 100))
+                        receiver.audioRatioDb(audioMark), mode(), cpuLoad * 100))
+                    audioMark = receiver.audioSnapshot()
                     busyNs = 0; blocks = 0; lastLog = now
                     notifyListeners()
                 }

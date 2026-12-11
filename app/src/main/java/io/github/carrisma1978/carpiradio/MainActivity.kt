@@ -773,6 +773,7 @@ class MainActivity : Activity() {
         }
         val st = RadioEngine.state
         statusView.text = when {
+            Scanner.retryText.isNotEmpty() && Scanner.busy -> Scanner.retryText
             busyText.isNotEmpty() && Scanner.busy -> busyText
             Scanner.busy -> "Busy (seek/scan running)"
             st == RadioEngine.State.ERROR -> "Error: ${RadioEngine.error}"
