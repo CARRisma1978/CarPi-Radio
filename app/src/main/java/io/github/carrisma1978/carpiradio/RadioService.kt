@@ -38,6 +38,8 @@ class RadioService : Service() {
         const val ACTION_START = "io.github.carrisma1978.carpiradio.START"
         const val ACTION_STOP = "io.github.carrisma1978.carpiradio.STOP"
         const val EXTRA_FREQ = "freq"
+        /** Set when another app took the audio and the radio stopped; MainActivity restarts it on return. */
+        @Volatile var stoppedByOtherApp = false
         private const val CHANNEL_ID = "radio"
         private const val TRAFFIC_CHANNEL_ID = "traffic"
         private const val NOTIF_ID = 1
@@ -215,6 +217,7 @@ class RadioService : Service() {
             Log.i(RadioEngine.TAG, "audio focus lost in DAB: radio stopped")
             toast("Radio stopped")
             stopRadio()
+            stoppedByOtherApp = true
             return
         }
         val rds = RadioEngine.receiver.rds
@@ -229,6 +232,7 @@ class RadioService : Service() {
         } else {
             if (presets.taEnabled && !rds.tp) toast("Radio stopped (this station has no traffic info)")
             stopRadio()
+            stoppedByOtherApp = true
         }
     }
 

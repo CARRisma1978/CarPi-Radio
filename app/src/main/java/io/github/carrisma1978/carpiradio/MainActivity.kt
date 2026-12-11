@@ -83,13 +83,13 @@ class MainActivity : Activity() {
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
         }
-        if (!RadioEngine.isRunning) { resumeDab = presets.lastDab != null; startRadio() }
+        if (!RadioEngine.isRunning) startRadio()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.getBooleanExtra(EXTRA_AUTOSTART, false) && !RadioEngine.isRunning) {
-            resumeDab = presets.lastDab != null; startRadio()
+            startRadio()
         }
     }
 
@@ -97,6 +97,12 @@ class MainActivity : Activity() {
         super.onResume()
         synchronized(RadioEngine.listeners) { RadioEngine.listeners.add(listener) }
         main.post(ticker)
+        // Another app (e.g. Poweramp) stopped the radio: coming back to CarPi Radio starts it again.
+        if (RadioService.stoppedByOtherApp && !RadioEngine.isRunning) {
+            RadioService.stoppedByOtherApp = false
+            Log.i(RadioEngine.TAG, "back after another app stopped the radio: restarting")
+            startRadio()
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -133,6 +139,8 @@ class MainActivity : Activity() {
     private fun startRadio() {
         val f = presets.lastFrequency
         if (RadioEngine.isRunning) { RadioService.start(this, f); return }
+        RadioService.stoppedByOtherApp = false
+        resumeDab = presets.lastDab != null        // start-up in DAB if DAB was playing last
         statusView.text = "Starting SDR driver…"
         val i = Intent(Intent.ACTION_VIEW).setData(Uri.parse("iqsrc://-a 127.0.0.1 -p ${RadioEngine.PORT} -n 1"))
         try {
