@@ -97,6 +97,7 @@ class MainActivity : Activity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
         }
         if (!RadioEngine.isRunning) startRadio()
+        ensureOverlay(false)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -539,25 +540,132 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, dp(56), 1f).apply { setMargins(dp(5), dp(10), dp(5), dp(4)) }
         }
         box.addView(row(
-            small("Allow traffic\npop-up") {
-                if (Build.VERSION.SDK_INT >= 23 && !android.provider.Settings.canDrawOverlays(this)) {
-                    try {
-                        startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                            Uri.parse("package:$packageName")))
-                    } catch (e: Exception) {
-                        Toast.makeText(this, "Not available: ${e.message}", Toast.LENGTH_LONG).show()
-                    }
-                } else Toast.makeText(this, "Already allowed", Toast.LENGTH_SHORT).show()
-            },
             small("Export settings") { exportCfg() },   // writes Download/radio.cfg
             small("Import settings") { pickImport() },  // reads a radio.cfg
         ))
 
+        val title = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(24), dp(18), dp(16), dp(4))
+            addView(TextView(this@MainActivity).apply {
+                text = "Options"; setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(TextView(this@MainActivity).apply {
+                text = "ⓘ"; gravity = Gravity.CENTER
+                setTextColor(Color.rgb(200, 200, 200)); setTextSize(TypedValue.COMPLEX_UNIT_SP, 30f)
+                contentDescription = "About"
+                setOnClickListener { showAbout() }
+            }, LinearLayout.LayoutParams(dp(48), dp(48)))
+        }
         AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-            .setTitle("Options")
+            .setCustomTitle(title)
             .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("Done", null)
             .show()
+    }
+
+    // ---------------------------------------------------------------- About
+
+    private fun showAbout() {
+        val pad = dp(20)
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, dp(8), pad, dp(8)) }
+        fun head(t: String) = box.addView(label(18f, AMBER).apply { text = t; typeface = Typeface.DEFAULT_BOLD },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(14) })
+        fun body(t: String) = box.addView(label(16f, Color.rgb(220, 220, 220)).apply { text = t; setLineSpacing(0f, 1.15f) })
+
+        box.addView(label(34f, Color.WHITE).apply { text = "CarPi Radio"; typeface = Typeface.DEFAULT_BOLD })
+        body("Created by Adam Carr & Claude")
+        body("Version ${BuildConfig.VERSION_NAME}  ·  built ${BuildConfig.BUILD_DATE}")
+
+        head("Designed for")
+        body("Raspberry Pi 4 running LineageOS 24 (Android 17), 1024 × 600 touch screen\n" +
+            "RTL-SDR USB dongle: Nooelec NESDR SMArt v5 (RTL2832U + R820T tuner)\n" +
+            "FM 87.5–108 MHz with RDS (station name, radio text, traffic)\n" +
+            "DAB and DAB+ in Band III (174–240 MHz)")
+
+        head("This device")
+        val d = UsbSdr.find(this)
+        val dongle = when {
+            d == null -> "Dongle: not found on USB"
+            RadioEngine.isRunning && RadioEngine.driverName.isNotEmpty() ->
+                "Dongle: ${d.productName ?: "RTL-SDR"}, tuner ${RadioEngine.tunerName}, ${RadioEngine.driverName} driver"
+            else -> "Dongle: ${d.productName ?: "RTL-SDR"} (radio not running)"
+        }
+        val fmSet = (0 until Presets.COUNT).count { presets.get(it) > 0 }
+        val dabSet = (0 until Presets.COUNT).count { presets.dab(it) != null }
+        body("$dongle\n" +
+            "FM: ${presets.stations.size} stations in the list, $fmSet presets\n" +
+            "DAB: ${presets.dabStations.size} stations in the list, $dabSet presets")
+
+        head("Source code used (thank you)")
+        body("welle.io DAB decoder (GPL-2.0-or-later)\n" +
+            "faad2, DAB+ AAC decoder (GPL-2.0-or-later)\n" +
+            "mpg123, DAB MP2 decoder (LGPL-2.1)\n" +
+            "KISS FFT (BSD-3-Clause)\n" +
+            "FEC library by Phil Karn (LGPL-2.1)\n" +
+            "librtlsdr (GPL-2.0-or-later)\n" +
+            "libusb (LGPL-2.1-or-later)\n" +
+            "rtl_tcp_andro by Martin Marinov (GPL-2.0-or-later)")
+
+        head("Licence")
+        body("CarPi Radio is free software under the GNU GPL version 3.0. " +
+            "It comes with ABSOLUTELY NO WARRANTY.\n" +
+            "Source code: github.com/CARRisma1978/CarPi-Radio")
+
+        val dlg = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Close", null)
+            .create()
+        dlg.show()
+        dlg.window?.setLayout((resources.displayMetrics.widthPixels * 0.7).toInt(),
+            (resources.displayMetrics.heightPixels * 0.9).toInt())
+    }
+
+    // ---------------------------------------------------------------- traffic pop-up permission
+
+    private fun overlayAllowed() = Build.VERSION.SDK_INT < 23 || android.provider.Settings.canDrawOverlays(this)
+
+    /**
+     * The traffic pop-up needs "Display over other apps", which Android never grants on
+     * install. On a rooted device the app grants it to itself (Magisk asks once); otherwise
+     * it explains and opens the setting, once at start-up (or when TA is switched on).
+     */
+    private fun ensureOverlay(always: Boolean) {
+        if (overlayAllowed()) return
+        Thread({
+            val rooted = try {
+                val p = ProcessBuilder("su", "-c", "appops set $packageName SYSTEM_ALERT_WINDOW allow")
+                    .redirectErrorStream(true).start()
+                val done = p.waitFor(20, java.util.concurrent.TimeUnit.SECONDS)
+                if (!done) p.destroy()
+                done && p.exitValue() == 0
+            } catch (e: Exception) { false }
+            main.post {
+                if (overlayAllowed()) {
+                    Log.i(RadioEngine.TAG, "traffic pop-up: permission granted with root")
+                    return@post
+                }
+                Log.i(RadioEngine.TAG, "traffic pop-up: no permission (root ${if (rooted) "ran" else "not available"})")
+                if (!always && presets.overlayAsked) return@post
+                presets.overlayAsked = true
+                if (isFinishing) return@post
+                AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                    .setTitle("Traffic pop-up")
+                    .setMessage("To show traffic announcements over other apps (e.g. Maps), CarPi Radio needs " +
+                        "\"Display over other apps\".\n\nTap Allow, then switch CarPi Radio on.")
+                    .setPositiveButton("Allow") { _, _ ->
+                        try {
+                            startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:$packageName")))
+                        } catch (e: Exception) {
+                            Toast.makeText(this, "Not available: ${e.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                    .setNegativeButton("Not now", null)
+                    .show()
+            }
+        }, "CarPiRadio-overlay").start()
     }
 
     /**
@@ -670,14 +778,15 @@ class MainActivity : Activity() {
 
     private fun row(vararg views: View) = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
+        isBaselineAligned = false        // else 2-line buttons drop below 1-line ones
         views.forEach { addView(it) }
     }
 
     /** Text size for a DAB station name: long names get smaller so they fit on two lines. */
     private fun nameSize(name: String) = when {
-        name.length <= 12 -> 60f
-        name.length <= 18 -> 46f
-        else -> 36f
+        name.length <= 14 -> 48f
+        name.length <= 20 -> 40f
+        else -> 32f
     }
 
     private fun label(sizeSp: Float, color: Int) = TextView(this).apply {
@@ -711,11 +820,13 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(8), dp(8), dp(8), dp(8))
         }
-        freqView = label(60f, Color.WHITE).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
-        psView = label(34f, AMBER).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
-        signalView = label(22f, Color.rgb(120, 200, 140))
-        rtView = label(22f, Color.rgb(200, 200, 200)).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
-        statusView = label(16f, Color.rgb(130, 140, 150)).apply { maxLines = 2 }
+        // Same text sizes on FM and DAB; one line each so it fits above the presets
+        // even with the taskbar showing (build 51 test: 96 sp FM text ran under the presets).
+        freqView = label(48f, Color.WHITE).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        psView = label(28f, AMBER).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        signalView = label(20f, Color.rgb(120, 200, 140))
+        rtView = label(20f, Color.rgb(200, 200, 200)).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        statusView = label(16f, Color.rgb(130, 140, 150)).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
         imageView = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             visibility = View.GONE
@@ -741,6 +852,7 @@ class MainActivity : Activity() {
             presets.taEnabled = !presets.taEnabled
             Log.i(RadioEngine.TAG, "TA button: traffic announcements ${if (presets.taEnabled) "on" else "off"}")
             Toast.makeText(this, if (presets.taEnabled) "Traffic announcements on" else "Traffic announcements off", Toast.LENGTH_SHORT).show()
+            if (presets.taEnabled) ensureOverlay(true)
             refresh()
         }
         val side = LinearLayout(this).apply {
@@ -758,7 +870,7 @@ class MainActivity : Activity() {
 
         // 12 presets, two rows of 6 (FM presets in FM, DAB presets in DAB)
         for (r in 0 until 2) {
-            val presetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            val presetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; isBaselineAligned = false }
             for (c in 0 until Presets.PAGE) {
                 val i = r * Presets.PAGE + c
                 val b = button("") { presetTapped(i) }.apply {
@@ -914,6 +1026,20 @@ class MainActivity : Activity() {
         playDab(next)
     }
 
+    /** "MPEG 1.0 Layer II, 48 kHz Joint Stereo @ 128 kbit/s 48000 Hz" -> "MP2 128 kbit/s". */
+    private fun shortMode(m: String): String {
+        if (m.isBlank() || m.trim().startsWith("0 Hz")) return "starting…"
+        val codec = when {
+            m.contains("Layer II") -> "MP2"
+            m.contains("HE-AAC v2") -> "DAB+ HE-AAC v2"
+            m.contains("HE-AAC") -> "DAB+ HE-AAC"
+            m.contains("AAC") -> "DAB+ AAC"
+            else -> m.substringBefore(",").trim()
+        }
+        val rate = Regex("(\\d+) kbit/s").find(m)?.groupValues?.get(1)
+        return if (rate != null) "$codec $rate kbit/s" else codec
+    }
+
     private fun currentFreq() = if (RadioEngine.isRunning) RadioEngine.frequencyHz else presets.lastFrequency
 
     private fun refresh() {
@@ -930,18 +1056,16 @@ class MainActivity : Activity() {
             freqView.text = dab.name
             freqView.setTextSize(TypedValue.COMPLEX_UNIT_SP, nameSize(dab.name))
             psView.text = "DAB  ·  ${dab.ensemble}  ·  ${dab.channel}"
-            psView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 30f)
             rtView.text = ds.getOrElse(3) { "" }.ifEmpty { " " }
         } else {
             freqView.text = android.text.SpannableStringBuilder(formatMhz(currentFreq())).apply {
                 val s = length
                 append("  MHz")
-                setSpan(android.text.style.AbsoluteSizeSpan(36, true), s, length, 0)
+                setSpan(android.text.style.AbsoluteSizeSpan(28, true), s, length, 0)
                 setSpan(android.text.style.ForegroundColorSpan(Color.rgb(200, 200, 200)), s, length, 0)
             }
-            freqView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 96f)
+            freqView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 48f)
             psView.text = rx.rds.ps.trim().ifEmpty { " " }
-            psView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 34f)
             rtView.text = rx.rds.rt.ifEmpty { " " }
         }
         // Build 45: live signal mark; every 5 s it also updates the mark in the station lists
@@ -969,7 +1093,7 @@ class MainActivity : Activity() {
             st == RadioEngine.State.ERROR -> "Error: ${RadioEngine.error}"
             st == RadioEngine.State.STOPPED -> "Stopped: tap a preset or FM / DAB to play"
             st == RadioEngine.State.CONNECTING -> "Connecting to the SDR dongle…"
-            dab != null -> "DAB  ·  $what  ·  " + ds.getOrElse(0) { "" }.ifBlank { "starting…" } +
+            dab != null -> "DAB  ·  $what  ·  " + shortMode(ds.getOrElse(0) { "" }) +
                 (if (RadioEngine.dabTp) "  ·  TP" else "")
             else -> "FM  ·  $what  ·  " + (if (rx.stereo && rx.stereoAllowed) "Stereo" else "Mono") +
                 (if (rx.rds.tp) "  ·  TP" else "")

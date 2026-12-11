@@ -62,6 +62,11 @@ class Presets(context: Context) {
         get() = prefs.getInt("lastFreq", 97_700_000)
         set(v) = prefs.edit().putInt("lastFreq", v).apply()
 
+    /** The "Display over other apps" explanation was shown once (traffic pop-up). */
+    var overlayAsked: Boolean
+        get() = prefs.getBoolean("overlayAsked", false)
+        set(v) = prefs.edit().putBoolean("overlayAsked", v).apply()
+
     /** Traffic announcements (RDS TA) on/off. */
     var taEnabled: Boolean
         get() = prefs.getBoolean("ta", true)

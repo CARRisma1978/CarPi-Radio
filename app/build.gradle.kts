@@ -13,12 +13,16 @@ android {
         targetSdk = 34
         // CI builds use 100 + run number so they always install over local builds (versionCode 2).
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toInt()?.plus(100) ?: 2
-        versionName = "0.2." + (System.getenv("GITHUB_RUN_NUMBER") ?: "0")
+        versionName = "0." + (System.getenv("GITHUB_RUN_NUMBER") ?: "0")
+        buildConfigField("String", "BUILD_DATE", "\"" +
+            java.time.LocalDate.now().format(java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy", java.util.Locale.UK)) + "\"")
 
         // DAB decoder (welle.io, C++). The Pi 4 runs 64-bit Android only.
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_static" } }
     }
+
+    buildFeatures { buildConfig = true }
 
     externalNativeBuild {
         cmake {
