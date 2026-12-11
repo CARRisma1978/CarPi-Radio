@@ -37,8 +37,8 @@ import android.widget.TextView
 import android.widget.Toast
 
 /**
- * Test screen (the proper car layout comes later - see the layout options step):
- * frequency, RDS, seek/fine tune, 12 presets on two pages, scan, station list, options, exit.
+ * Main screen (car layout chosen 11 Dec): station info, FM / DAB switch, TA button,
+ * 12 presets, Tune window (scan, seek, fine tune), station list, options, exit.
  */
 class MainActivity : Activity() {
 
@@ -49,6 +49,8 @@ class MainActivity : Activity() {
         private const val REQ_IMPORT = 2
         private val BTN = Color.rgb(40, 44, 52)
         private val AMBER = Color.rgb(255, 196, 0)
+        private val DIM = Color.rgb(130, 140, 150)
+        private val BG_DARK = Color.rgb(16, 18, 22)
     }
 
     private lateinit var presets: Presets
@@ -62,10 +64,11 @@ class MainActivity : Activity() {
     private lateinit var statusView: TextView
     private lateinit var signalView: TextView
     private var lastMarkSave = 0L
-    private lateinit var playButton: Button
-    private lateinit var pageButton: Button
+    private lateinit var textBox: LinearLayout
+    private lateinit var fmButton: TextView
+    private lateinit var dabButton: TextView
+    private lateinit var taButton: TextView
     private val presetButtons = ArrayList<Button>()
-    private var page = 0
     /** DAB station being tuned (shown instead of FM while it starts). */
     private var dabTuning: DabStation? = null
     /** Play presets.lastDab once the radio is connected (start-up in DAB mode). */
@@ -73,6 +76,7 @@ class MainActivity : Activity() {
     private var busyText = ""
     private val main = Handler(Looper.getMainLooper())
     private val listener: () -> Unit = { main.post { refresh() } }
+    private val flash = Runnable { refresh() }
     private val ticker = object : Runnable {
         override fun run() { refresh(); main.postDelayed(this, 1000) }
     }
@@ -130,6 +134,7 @@ class MainActivity : Activity() {
     override fun onPause() {
         synchronized(RadioEngine.listeners) { RadioEngine.listeners.remove(listener) }
         main.removeCallbacks(ticker)
+        main.removeCallbacks(flash)
         super.onPause()
     }
 
@@ -168,11 +173,11 @@ class MainActivity : Activity() {
             statusView.text = "Asking for permission to use the SDR dongle…"
             UsbSdr.requestPermission(this, d) { ok ->
                 if (ok) startBuiltIn()
-                else { statusView.text = "No permission for the SDR dongle. Tap Play to ask again."; startDriverApp() }
+                else { statusView.text = "No permission for the SDR dongle. Tap a preset to ask again."; startDriverApp() }
             }
         } else {
             Log.w(RadioEngine.TAG, "built-in driver: no SDR dongle found on USB")
-            statusView.text = "No SDR dongle found on USB. Is the Nooelec plugged in? Tap Play to retry."
+            statusView.text = "No SDR dongle found on USB. Is the Nooelec plugged in? Tap a preset to retry."
             startDriverApp()
         }
     }
@@ -210,7 +215,7 @@ class MainActivity : Activity() {
                         ?: data?.getStringExtra("marto.rtl_tcp_andro.RtlTcpExceptionId")
                         ?: "no details"
                     Log.e(RadioEngine.TAG, "SDR driver failed: $msg")
-                    statusView.text = "SDR driver could not start: $msg\nIs the Nooelec plugged in? Tap Play to retry."
+                    statusView.text = "SDR driver could not start: $msg\nIs the Nooelec plugged in? Tap a preset to retry."
                 }
             }
             REQ_IMPORT -> if (resultCode == RESULT_OK) data?.data?.let { importCfg(it) }
@@ -227,16 +232,6 @@ class MainActivity : Activity() {
         presets.lastFrequency = f
         presets.lastDab = null; resumeDab = false
         if (RadioEngine.isRunning) RadioEngine.tune(f) else startRadio()
-        refresh()
-    }
-
-    private fun togglePlay() {
-        when {
-            !RadioEngine.isRunning -> startRadio()
-            RadioEngine.standby || RadioEngine.state == RadioEngine.State.PAUSED ->
-                RadioService.start(this, RadioEngine.frequencyHz)
-            else -> RadioEngine.setPaused(true)
-        }
         refresh()
     }
 
@@ -277,7 +272,7 @@ class MainActivity : Activity() {
         var dlg: AlertDialog? = null
         if (list.isEmpty()) {
             box.addView(TextView(this).apply {
-                text = "No DAB stations yet. Tap Scan DAB (takes about 4 minutes)."
+                text = "No DAB stations yet. Tap Tune, then Scan DAB (takes about 3 minutes)."
                 setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
             })
         }
@@ -298,12 +293,6 @@ class MainActivity : Activity() {
         dlg = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
             .setTitle("DAB stations (${list.size})")
             .setView(scroll)
-            .setNegativeButton("Scan DAB") { _, _ -> startDabScan() }
-            .setNeutralButton("FM") { _, _ ->
-                if (RadioEngine.dabStation != null && !Scanner.busy) {
-                    presets.lastDab = null; RadioEngine.leaveDab(); refresh()
-                }
-            }
             .setPositiveButton("Close", null)
             .create()
         dlg.show()
@@ -312,6 +301,12 @@ class MainActivity : Activity() {
     }
 
     private fun playDab(st: DabStation) {
+        if (!RadioEngine.isRunning) {       // radio off: start it, then this DAB station
+            presets.lastDab = st
+            startRadio()
+            refresh()
+            return
+        }
         if (!needRadio()) return
         if (Scanner.busy) { Toast.makeText(this, "Busy: still tuning", Toast.LENGTH_SHORT).show(); return }
         busyText = "Tuning DAB: ${st.name}…"
@@ -522,13 +517,6 @@ class MainActivity : Activity() {
         markSwatches()
 
         box.addView(Switch(this).apply {
-            text = "Traffic announcements (TA)"
-            setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-            isChecked = presets.taEnabled
-            setOnCheckedChangeListener { _, on -> presets.taEnabled = on }
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)))
-
-        box.addView(Switch(this).apply {
             text = "Force mono (weak stations)"
             setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
             isChecked = presets.forceMono
@@ -545,22 +533,25 @@ class MainActivity : Activity() {
             setOnCheckedChangeListener { _, on -> presets.fullScreen = on; applyFullScreen() }
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)))
 
-        box.addView(button("Allow traffic pop-up over other apps") {
-            if (Build.VERSION.SDK_INT >= 23 && !android.provider.Settings.canDrawOverlays(this)) {
-                try {
-                    startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:$packageName")))
-                } catch (e: Exception) {
-                    Toast.makeText(this, "Not available: ${e.message}", Toast.LENGTH_LONG).show()
-                }
-            } else Toast.makeText(this, "Already allowed", Toast.LENGTH_SHORT).show()
-        }.apply { layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)) })
-
-        box.addView(LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(button("Export radio.cfg") { exportCfg() })
-            addView(button("Import radio.cfg") { pickImport() })
-        })
+        fun small(text: String, onClick: () -> Unit) = button(text, 1f, onClick).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            setPadding(dp(4), 0, dp(4), 0)
+            layoutParams = LinearLayout.LayoutParams(0, dp(56), 1f).apply { setMargins(dp(5), dp(10), dp(5), dp(4)) }
+        }
+        box.addView(row(
+            small("Allow traffic\npop-up") {
+                if (Build.VERSION.SDK_INT >= 23 && !android.provider.Settings.canDrawOverlays(this)) {
+                    try {
+                        startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:$packageName")))
+                    } catch (e: Exception) {
+                        Toast.makeText(this, "Not available: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                } else Toast.makeText(this, "Already allowed", Toast.LENGTH_SHORT).show()
+            },
+            small("Export settings") { exportCfg() },   // writes Download/radio.cfg
+            small("Import settings") { pickImport() },  // reads a radio.cfg
+        ))
 
         AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
             .setTitle("Options")
@@ -682,106 +673,245 @@ class MainActivity : Activity() {
         views.forEach { addView(it) }
     }
 
+    /** Text size for a DAB station name: long names get smaller so they fit on two lines. */
+    private fun nameSize(name: String) = when {
+        name.length <= 12 -> 60f
+        name.length <= 18 -> 46f
+        else -> 36f
+    }
+
+    private fun label(sizeSp: Float, color: Int) = TextView(this).apply {
+        setTextColor(color); setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
+    }
+
+    /** One half of the FM / DAB switch, or the TA button (74 x 50 dp, top right). */
+    private fun sideButton(text: String, onClick: () -> Unit) = TextView(this).apply {
+        this.text = text
+        gravity = Gravity.CENTER
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+        setOnClickListener { onClick() }
+    }
+
+    private fun styleSide(v: TextView, on: Boolean, corners: FloatArray) {
+        v.setTextColor(if (on) BG_DARK else Color.WHITE)
+        v.typeface = if (on) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        v.background = GradientDrawable().apply {
+            setColor(if (on) AMBER else BTN)
+            cornerRadii = corners
+        }
+    }
+
+    /**
+     * Car layout (chosen 11 Dec, option A revised): station info in the top area
+     * (DAB: logo left, text right; FM or no logo: text centred), FM / DAB switch and TA
+     * button top right, 12 presets in two rows, then Tune / List / Options / Exit.
+     */
     private fun buildUi(): View {
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(4), dp(12), dp(4))
+            setPadding(dp(8), dp(8), dp(8), dp(8))
         }
-        freqView = TextView(this).apply {
-            setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 56f)
-            typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
-        }
-        psView = TextView(this).apply {
-            setTextColor(AMBER); setTextSize(TypedValue.COMPLEX_UNIT_SP, 30f)
-            typeface = Typeface.MONOSPACE; gravity = Gravity.CENTER
-        }
-        rtView = TextView(this).apply {
-            setTextColor(Color.rgb(200, 200, 200)); setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-            gravity = Gravity.CENTER; maxLines = 2; ellipsize = TextUtils.TruncateAt.END
-        }
-        statusView = TextView(this).apply {
-            setTextColor(Color.rgb(130, 140, 150)); setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            gravity = Gravity.CENTER
-        }
-        // Build 45: live signal strength of the station playing, marks out of 10
-        signalView = TextView(this).apply {
-            setTextColor(Color.rgb(120, 200, 140)); setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-            gravity = Gravity.CENTER
-        }
+        freqView = label(60f, Color.WHITE).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
+        psView = label(34f, AMBER).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        signalView = label(22f, Color.rgb(120, 200, 140))
+        rtView = label(22f, Color.rgb(200, 200, 200)).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
+        statusView = label(16f, Color.rgb(130, 140, 150)).apply { maxLines = 2 }
         imageView = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
-            adjustViewBounds = false
             visibility = View.GONE
         }
-        val text = LinearLayout(this).apply {
+        textBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(freqView); addView(psView); addView(signalView); addView(rtView); addView(statusView)
+            addView(freqView)
+            addView(psView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+            addView(signalView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+            addView(rtView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+            addView(statusView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
         }
-        root.addView(LinearLayout(this).apply {
+        val info = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            addView(imageView, LinearLayout.LayoutParams(dp(240), dp(180)).apply { setMargins(0, dp(4), dp(12), dp(4)) })
-            addView(text, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        })
-
-        root.addView(row(
-            button("◀◀ Seek") { seek(-1) },
-            button("− 0.1") { tuneTo(currentFreq() - Presets.STEP) },
-            button("+ 0.1") { tuneTo(currentFreq() + Presets.STEP) },
-            button("Seek ▶▶") { seek(+1) },
-        ))
-
-        val presetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        for (slot in 0 until Presets.PAGE) {
-            val b = button("") {
-                val i = page * Presets.PAGE + slot
-                if (RadioEngine.dabStation != null) {
-                    val st = presets.dab(i)
-                    Log.i(RadioEngine.TAG, "dab preset ${i + 1} tapped: ${st?.name ?: "empty"}")
-                    if (st != null) { if (!Scanner.busy) playDab(st) }
-                    else Toast.makeText(this, "Long-press to save the current DAB station here", Toast.LENGTH_SHORT).show()
-                    return@button
-                }
-                val f = presets.get(i)
-                Log.i(RadioEngine.TAG, "preset ${i + 1} tapped: stored=${f / 1e6} MHz name='${presets.name(i)}'")
-                if (f > 0) tuneTo(f) else Toast.makeText(this, "Long-press to save the current station here", Toast.LENGTH_SHORT).show()
-            }
-            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
-            b.setOnLongClickListener {
-                val i = page * Presets.PAGE + slot
-                val dab = RadioEngine.dabStation
-                if (dab != null) {
-                    presets.setDab(i, dab)
-                    Log.i(RadioEngine.TAG, "dab preset ${i + 1} saved: ${dab.name} ${dab.channel} ${Integer.toHexString(dab.sid)}")
-                    Toast.makeText(this, "Saved to DAB preset ${i + 1}", Toast.LENGTH_SHORT).show()
-                    refresh(); return@setOnLongClickListener true
-                }
-                presets.set(i, currentFreq())
-                presets.setName(i, RadioEngine.receiver.rds.ps.trim())
-                Toast.makeText(this, "Saved to preset ${i + 1}", Toast.LENGTH_SHORT).show()
-                refresh(); true
-            }
-            presetButtons.add(b)
-            presetRow.addView(b)
+            addView(imageView, LinearLayout.LayoutParams(dp(400), ViewGroup.LayoutParams.MATCH_PARENT).apply {
+                setMargins(dp(8), dp(8), dp(20), dp(8))
+            })
+            addView(textBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
         }
-        pageButton = button("") { page = 1 - page; refresh() }.apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
-            layoutParams = LinearLayout.LayoutParams(0, dp(68), 0.7f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }
+        fmButton = sideButton("FM") { chooseFm() }
+        dabButton = sideButton("DAB") { chooseDab() }
+        taButton = sideButton("TA") {
+            presets.taEnabled = !presets.taEnabled
+            Log.i(RadioEngine.TAG, "TA button: traffic announcements ${if (presets.taEnabled) "on" else "off"}")
+            Toast.makeText(this, if (presets.taEnabled) "Traffic announcements on" else "Traffic announcements off", Toast.LENGTH_SHORT).show()
+            refresh()
         }
-        presetRow.addView(pageButton)
-        root.addView(presetRow)
+        val side = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(fmButton, LinearLayout.LayoutParams(dp(74), dp(50)))
+            addView(dabButton, LinearLayout.LayoutParams(dp(74), dp(50)))
+            addView(taButton, LinearLayout.LayoutParams(dp(74), dp(50)).apply { topMargin = dp(50) })
+        }
+        val top = android.widget.FrameLayout(this).apply {
+            addView(info, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            addView(side, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END).apply { setMargins(0, dp(4), dp(4), 0) })
+        }
+        root.addView(top, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        playButton = button("Pause") { togglePlay() }
-        root.addView(row(
-            playButton,
-            button("Scan") { startScan() },
-            button("List") { showStationList() },
-            button("DAB") { showDab() },
+        // 12 presets, two rows of 6 (FM presets in FM, DAB presets in DAB)
+        for (r in 0 until 2) {
+            val presetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for (c in 0 until Presets.PAGE) {
+                val i = r * Presets.PAGE + c
+                val b = button("") { presetTapped(i) }.apply {
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+                    maxLines = 2
+                    layoutParams = LinearLayout.LayoutParams(0, dp(92), 1f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }
+                    setOnLongClickListener { presetSave(i); true }
+                }
+                presetButtons.add(b)
+                presetRow.addView(b)
+            }
+            root.addView(presetRow)
+        }
+
+        val bottom = row(
+            button("Tune") { showTune(RadioEngine.dabStation != null || dabTuning != null) },
+            button("List") { if (RadioEngine.dabStation != null || dabTuning != null) showDab() else showStationList() },
             button("Options") { showOptions() },
             button("Exit") { exitRadio() },
-        ))
+        )
+        for (k in 0 until bottom.childCount) {
+            (bottom.getChildAt(k) as Button).layoutParams =
+                LinearLayout.LayoutParams(0, dp(42), 1f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }
+            (bottom.getChildAt(k) as Button).setPadding(0, 0, 0, 0)
+        }
+        root.addView(bottom)
         refresh()
         return root
+    }
+
+    private fun presetTapped(i: Int) {
+        if (RadioEngine.dabStation != null || dabTuning != null) {
+            val st = presets.dab(i)
+            Log.i(RadioEngine.TAG, "dab preset ${i + 1} tapped: ${st?.name ?: "empty"}")
+            if (st != null) { if (!Scanner.busy) playDab(st) }
+            else Toast.makeText(this, "Long-press to save the current DAB station here", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val f = presets.get(i)
+        Log.i(RadioEngine.TAG, "preset ${i + 1} tapped: stored=${f / 1e6} MHz name='${presets.name(i)}'")
+        if (f > 0) tuneTo(f) else Toast.makeText(this, "Long-press to save the current station here", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun presetSave(i: Int) {
+        val dab = RadioEngine.dabStation
+        if (dab != null) {
+            presets.setDab(i, dab)
+            Log.i(RadioEngine.TAG, "dab preset ${i + 1} saved: ${dab.name} ${dab.channel} ${Integer.toHexString(dab.sid)}")
+            Toast.makeText(this, "Saved to DAB preset ${i + 1}", Toast.LENGTH_SHORT).show()
+        } else {
+            presets.set(i, currentFreq())
+            presets.setName(i, RadioEngine.receiver.rds.ps.trim())
+            Toast.makeText(this, "Saved to preset ${i + 1}", Toast.LENGTH_SHORT).show()
+        }
+        refresh()
+    }
+
+    // ---------------------------------------------------------------- FM / DAB switch
+
+    private fun chooseFm() {
+        if (Scanner.busy) { Toast.makeText(this, "Busy: still tuning", Toast.LENGTH_SHORT).show(); return }
+        Log.i(RadioEngine.TAG, "FM button")
+        presets.lastDab = null; resumeDab = false
+        if (!RadioEngine.isRunning) { startRadio(); return }
+        if (RadioEngine.dabStation != null) RadioEngine.leaveDab()
+        refresh()
+    }
+
+    /** DAB: back to the last DAB station played, else the first DAB preset / list entry. */
+    private fun chooseDab() {
+        if (RadioEngine.dabStation != null) return
+        if (Scanner.busy) { Toast.makeText(this, "Busy: still tuning", Toast.LENGTH_SHORT).show(); return }
+        val st = presets.dabRecent ?: (0 until Presets.COUNT).firstNotNullOfOrNull { presets.dab(it) }
+            ?: presets.dabStations.firstOrNull()
+        Log.i(RadioEngine.TAG, "DAB button: ${st?.name ?: "no DAB stations yet"}")
+        if (st == null) {
+            Toast.makeText(this, "No DAB stations yet: tap Scan DAB", Toast.LENGTH_LONG).show()
+            showTune(true)
+            return
+        }
+        playDab(st)
+    }
+
+    // ---------------------------------------------------------------- Tune window
+
+    /**
+     * Tune window, half the screen wide. FM: Scan, Seek, -/+ 0.1. DAB: Scan DAB, previous /
+     * next station in the DAB list, previous / next multiplex. Stays open while tuning;
+     * Close or a tap outside closes it. A scan closes it (the station list follows).
+     */
+    private fun showTune(dab: Boolean) {
+        val pad = dp(18)
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad, pad, pad) }
+        val now = label(if (dab) 26f else 34f, AMBER).apply { gravity = Gravity.END; maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        box.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(label(24f, Color.WHITE).apply { text = if (dab) "Tune · DAB" else "Tune · FM"; typeface = Typeface.DEFAULT_BOLD })
+            addView(now, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(12) })
+        })
+        var dlg: AlertDialog? = null
+        fun big(text: String, onClick: () -> Unit) = button(text, 1f, onClick).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(60), 1f).apply { setMargins(dp(5), dp(5), dp(5), dp(5)) }
+        }
+        fun pair(a: Button, b: Button) = row(a, b)
+        box.addView(row(big(if (dab) "Scan DAB" else "Scan FM band") {
+            dlg?.dismiss(); if (dab) startDabScan() else startScan()
+        }), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
+        if (dab) {
+            box.addView(pair(big("◀◀ Station") { stepDab(-1, false) }, big("Station ▶▶") { stepDab(+1, false) }))
+            box.addView(pair(big("◀ Multiplex") { stepDab(-1, true) }, big("Multiplex ▶") { stepDab(+1, true) }))
+        } else {
+            box.addView(pair(big("◀◀ Seek") { seek(-1) }, big("Seek ▶▶") { seek(+1) }))
+            box.addView(pair(big("− 0.1") { tuneTo(currentFreq() - Presets.STEP) }, big("+ 0.1") { tuneTo(currentFreq() + Presets.STEP) }))
+        }
+        box.addView(row(big("Close") { dlg?.dismiss() }.apply {
+            background = rounded(Color.rgb(58, 64, 72))
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply { setMargins(dp(5), dp(14), dp(5), dp(0)) }
+        }))
+        val update = object : Runnable {
+            override fun run() {
+                now.text = if (dab) (dabTuning ?: RadioEngine.dabStation)?.name ?: ""
+                    else formatMhz(currentFreq()) + " MHz"
+                main.postDelayed(this, 300)
+            }
+        }
+        dlg = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setView(box)
+            .create()
+        dlg.setCanceledOnTouchOutside(true)
+        dlg.setOnDismissListener { main.removeCallbacks(update) }
+        dlg.show()
+        dlg.window?.setLayout(resources.displayMetrics.widthPixels / 2, ViewGroup.LayoutParams.WRAP_CONTENT)
+        main.post(update)
+    }
+
+    /** Next / previous DAB station in the saved list, or the first station of the next multiplex. */
+    private fun stepDab(dir: Int, multiplex: Boolean) {
+        if (Scanner.busy) { Toast.makeText(this, "Busy: still tuning", Toast.LENGTH_SHORT).show(); return }
+        val list = presets.dabStations
+        if (list.isEmpty()) { Toast.makeText(this, "No DAB stations yet: tap Scan DAB", Toast.LENGTH_SHORT).show(); return }
+        val cur = dabTuning ?: RadioEngine.dabStation
+        val next = if (!multiplex) {
+            val idx = list.indexOfFirst { cur != null && it.sid == cur.sid && it.channel == cur.channel }
+            if (idx < 0) list.first() else list[((idx + dir) % list.size + list.size) % list.size]
+        } else {
+            val freqs = list.map { it.freqHz }.distinct().sorted()
+            val idx = freqs.indexOf(cur?.freqHz ?: -1)
+            val f = if (idx < 0) freqs.first() else freqs[((idx + dir) % freqs.size + freqs.size) % freqs.size]
+            list.first { it.freqHz == f }
+        }
+        Log.i(RadioEngine.TAG, "tune ${if (multiplex) "multiplex" else "station"} ${if (dir > 0) "next" else "previous"}: ${next.name} (${next.channel})")
+        playDab(next)
     }
 
     private fun currentFreq() = if (RadioEngine.isRunning) RadioEngine.frequencyHz else presets.lastFrequency
@@ -798,11 +928,20 @@ class MainActivity : Activity() {
         val ds = if (dab != null) DabNative.playStatus().split("|", limit = 4) else emptyList()
         if (dab != null) {
             freqView.text = dab.name
+            freqView.setTextSize(TypedValue.COMPLEX_UNIT_SP, nameSize(dab.name))
             psView.text = "DAB  ·  ${dab.ensemble}  ·  ${dab.channel}"
+            psView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 30f)
             rtView.text = ds.getOrElse(3) { "" }.ifEmpty { " " }
         } else {
-            freqView.text = formatMhz(currentFreq()) + " MHz"
+            freqView.text = android.text.SpannableStringBuilder(formatMhz(currentFreq())).apply {
+                val s = length
+                append("  MHz")
+                setSpan(android.text.style.AbsoluteSizeSpan(36, true), s, length, 0)
+                setSpan(android.text.style.ForegroundColorSpan(Color.rgb(200, 200, 200)), s, length, 0)
+            }
+            freqView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 96f)
             psView.text = rx.rds.ps.trim().ifEmpty { " " }
+            psView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 34f)
             rtView.text = rx.rds.rt.ifEmpty { " " }
         }
         // Build 45: live signal mark; every 5 s it also updates the mark in the station lists
@@ -817,43 +956,23 @@ class MainActivity : Activity() {
             else presets.setFmMarks(mapOf(RadioEngine.frequencyHz to mark))
         }
         val st = RadioEngine.state
+        val what = when {
+            RadioEngine.taActive -> "TRAFFIC ANNOUNCEMENT"
+            RadioEngine.standby -> "TA standby (muted)"
+            st == RadioEngine.State.PAUSED -> "Paused"
+            else -> "Playing"
+        }
         statusView.text = when {
             Scanner.retryText.isNotEmpty() && Scanner.busy -> Scanner.retryText
             busyText.isNotEmpty() && Scanner.busy -> busyText
             Scanner.busy -> "Busy (seek/scan running)"
             st == RadioEngine.State.ERROR -> "Error: ${RadioEngine.error}"
-            st == RadioEngine.State.STOPPED -> "Stopped"
-            st == RadioEngine.State.CONNECTING -> "Connecting to SDR driver…"
-            dab != null -> String.format("DAB  ·  %s  ·  %s  ·  %s%s  ·  CPU %.0f%%",
-                when {
-                    RadioEngine.taActive -> "TRAFFIC ANNOUNCEMENT"
-                    RadioEngine.standby -> "TA standby (muted)"
-                    st == RadioEngine.State.PAUSED -> "Paused"
-                    else -> "Playing"
-                },
-                ds.getOrElse(0) { "" }.ifBlank { "starting…" }, ds.getOrElse(1) { "" },
-                when {
-                    !RadioEngine.dabTp -> ""
-                    presets.taEnabled -> "  ·  TP  ·  TA on"
-                    else -> "  ·  TP  ·  TA off"
-                },
-                RadioEngine.cpuLoad * 100)
-            else -> {
-                val what = when {
-                    RadioEngine.taActive -> "TRAFFIC ANNOUNCEMENT"
-                    RadioEngine.standby -> "TA standby (muted)"
-                    st == RadioEngine.State.PAUSED -> "Paused"
-                    else -> "Playing"
-                }
-                val traffic = when {
-                    !rx.rds.tp -> ""
-                    presets.taEnabled -> "  ·  TP  ·  TA on"
-                    else -> "  ·  TP  ·  TA off"
-                }
-                String.format("%s  ·  %s  ·  RDS %s%s  ·  CPU %.0f%%", what,
-                    if (rx.stereo && rx.stereoAllowed) "Stereo" else "Mono",
-                    if (rx.rds.synced) "✓" else "–", traffic, RadioEngine.cpuLoad * 100)
-            }
+            st == RadioEngine.State.STOPPED -> "Stopped: tap a preset or FM / DAB to play"
+            st == RadioEngine.State.CONNECTING -> "Connecting to the SDR dongle…"
+            dab != null -> "DAB  ·  $what  ·  " + ds.getOrElse(0) { "" }.ifBlank { "starting…" } +
+                (if (RadioEngine.dabTp) "  ·  TP" else "")
+            else -> "FM  ·  $what  ·  " + (if (rx.stereo && rx.stereoAllowed) "Stereo" else "Mono") +
+                (if (rx.rds.tp) "  ·  TP" else "")
         }
         // DAB picture: slideshow of the station playing, else its saved logo
         val img = when {
@@ -867,25 +986,44 @@ class MainActivity : Activity() {
             imageView.setImageBitmap(img)
             imageView.visibility = if (img != null) View.VISIBLE else View.GONE
         }
-        playButton.text = if (st == RadioEngine.State.PLAYING && !RadioEngine.standby) "Pause" else "Play"
-        pageButton.text = "Page\n${page + 1}/2"
-        for (slot in presetButtons.indices) {
-            val i = page * Presets.PAGE + slot
+        // With a picture: text top left beside it. FM or no picture: all text centred.
+        val centred = img == null
+        val g = if (centred) Gravity.CENTER_HORIZONTAL else Gravity.START
+        textBox.gravity = if (centred) Gravity.CENTER else Gravity.TOP or Gravity.START
+        for (v in listOf(freqView, psView, signalView, rtView, statusView)) v.gravity = g
+        textBox.setPadding(if (centred) dp(90) else 0, dp(4), dp(90), 0)
+
+        // FM / DAB switch and TA button (TA flashes during an announcement)
+        val r = dp(10).toFloat()
+        styleSide(fmButton, dab == null, floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f))
+        styleSide(dabButton, dab != null, floatArrayOf(0f, 0f, 0f, 0f, r, r, r, r))
+        val taLit = presets.taEnabled && (!RadioEngine.taActive || (System.currentTimeMillis() / 500) % 2 == 0L)
+        styleSide(taButton, taLit, floatArrayOf(r, r, r, r, r, r, r, r))
+        main.removeCallbacks(flash)
+        if (RadioEngine.taActive) main.postDelayed(flash, 500)
+
+        for (i in presetButtons.indices) {
+            val b = presetButtons[i]
+            var on = false
             if (dab != null) {
                 val p = presets.dab(i)
-                presetButtons[slot].text = if (p == null) "DAB ${i + 1}\n—" else "${p.name}\nDAB ${p.channel}"
-                presetButtons[slot].setTextColor(
-                    if (p != null && p.sid == dab.sid && p.channel == dab.channel) AMBER else Color.WHITE)
-                continue
+                b.text = p?.name ?: "DAB ${i + 1}"
+                on = p != null && p.sid == dab.sid && p.channel == dab.channel
+                b.setTextColor(if (on) AMBER else if (p == null) DIM else Color.WHITE)
+            } else {
+                val f = presets.get(i)
+                val name = presets.name(i)
+                b.text = when {
+                    f == 0 -> "FM ${i + 1}"
+                    name.isNotEmpty() -> "${formatMhz(f)}\n$name"
+                    else -> formatMhz(f)
+                }
+                on = f == currentFreq() && f > 0
+                b.setTextColor(if (on) AMBER else if (f == 0) DIM else Color.WHITE)
             }
-            val f = presets.get(i)
-            val name = presets.name(i)
-            presetButtons[slot].text = when {
-                f == 0 -> "${i + 1}\n—"
-                name.isNotEmpty() -> "$name\n${formatMhz(f)}"
-                else -> "${i + 1}\n${formatMhz(f)}"
-            }
-            presetButtons[slot].setTextColor(if (f == currentFreq() && f > 0) AMBER else Color.WHITE)
+            b.background = if (on) GradientDrawable().apply {
+                setColor(Color.rgb(90, 70, 0)); setStroke(dp(2), AMBER); cornerRadius = dp(10).toFloat()
+            } else rounded(BTN)
         }
     }
 }

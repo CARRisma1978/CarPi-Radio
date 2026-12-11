@@ -48,7 +48,15 @@ class Presets(context: Context) {
     /** DAB station playing when the radio last stopped (null = FM): played again at start-up. */
     var lastDab: io.github.carrisma1978.carpiradio.dab.DabStation?
         get() = io.github.carrisma1978.carpiradio.dab.DabStation.decode(prefs.getString("lastDab", "") ?: "")
-        set(v) = prefs.edit().putString("lastDab", v?.encode() ?: "").apply()
+        set(v) {
+            val e = prefs.edit().putString("lastDab", v?.encode() ?: "")
+            if (v != null) e.putString("dabRecent", v.encode())
+            e.apply()
+        }
+
+    /** Last DAB station played (kept when FM plays): the DAB button goes back to it. */
+    val dabRecent: io.github.carrisma1978.carpiradio.dab.DabStation?
+        get() = io.github.carrisma1978.carpiradio.dab.DabStation.decode(prefs.getString("dabRecent", "") ?: "")
 
     var lastFrequency: Int
         get() = prefs.getInt("lastFreq", 97_700_000)
