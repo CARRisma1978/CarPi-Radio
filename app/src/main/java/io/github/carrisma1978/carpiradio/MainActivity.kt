@@ -62,7 +62,9 @@ class MainActivity : Activity() {
     private lateinit var imageView: ImageView
     private var shownImage: android.graphics.Bitmap? = null
     private lateinit var statusView: TextView
-    private lateinit var signalView: TextView
+    private lateinit var meter: SignalMeterView
+    /** Text scale: height of the top area / 262 dp (build 53's area with the taskbar showing). */
+    private var textScale = 1f
     private var lastMarkSave = 0L
     private lateinit var textBox: LinearLayout
     private lateinit var fmButton: TextView
@@ -782,13 +784,6 @@ class MainActivity : Activity() {
         views.forEach { addView(it) }
     }
 
-    /** Text size for a DAB station name: long names get smaller so they fit on two lines. */
-    private fun nameSize(name: String) = when {
-        name.length <= 14 -> 48f
-        name.length <= 20 -> 40f
-        else -> 32f
-    }
-
     private fun label(sizeSp: Float, color: Int) = TextView(this).apply {
         setTextColor(color); setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
     }
@@ -822,10 +817,18 @@ class MainActivity : Activity() {
         }
         // Same text sizes on FM and DAB; one line each so it fits above the presets
         // even with the taskbar showing (build 51 test: 96 sp FM text ran under the presets).
+        // Text sizes scale with the top area (bigger in full screen); a line that is too
+        // wide shrinks to fit (fitText). Radio text / DLS scrolls sideways when long.
         freqView = label(48f, Color.WHITE).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
         psView = label(28f, AMBER).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
-        signalView = label(20f, Color.rgb(120, 200, 140))
-        rtView = label(20f, Color.rgb(200, 200, 200)).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        meter = SignalMeterView(this)
+        rtView = label(20f, Color.rgb(200, 200, 200)).apply {
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.MARQUEE
+            marqueeRepeatLimit = -1
+            setHorizontallyScrolling(true)
+            isSelected = true                // marquee runs only on a selected view
+        }
         statusView = label(16f, Color.rgb(130, 140, 150)).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
         imageView = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
@@ -835,13 +838,12 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             addView(freqView)
             addView(psView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
-            addView(signalView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
-            addView(rtView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+            addView(rtView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
             addView(statusView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
         }
         val info = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            addView(imageView, LinearLayout.LayoutParams(dp(400), ViewGroup.LayoutParams.MATCH_PARENT).apply {
+            addView(imageView, LinearLayout.LayoutParams(dp(360), dp(270)).apply {
                 setMargins(dp(8), dp(8), dp(20), dp(8))
             })
             addView(textBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
@@ -855,11 +857,17 @@ class MainActivity : Activity() {
             if (presets.taEnabled) ensureOverlay(true)
             refresh()
         }
-        val side = LinearLayout(this).apply {
+        val buttons = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(fmButton, LinearLayout.LayoutParams(dp(74), dp(50)))
             addView(dabButton, LinearLayout.LayoutParams(dp(74), dp(50)))
             addView(taButton, LinearLayout.LayoutParams(dp(74), dp(50)).apply { topMargin = dp(50) })
+        }
+        // Vertical signal meter left of the FM / DAB / TA buttons (number underneath)
+        val side = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(meter, LinearLayout.LayoutParams(dp(30), dp(224)).apply { rightMargin = dp(10) })
+            addView(buttons)
         }
         val top = android.widget.FrameLayout(this).apply {
             addView(info, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -867,6 +875,10 @@ class MainActivity : Activity() {
                 Gravity.TOP or Gravity.END).apply { setMargins(0, dp(4), dp(4), 0) })
         }
         root.addView(top, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        // Scale the text and the logo to the top area (it grows in full screen).
+        top.addOnLayoutChangeListener { _, _, t, _, b, _, ot, _, ob ->
+            if (b - t != ob - ot && b > t) main.post { topAreaChanged(b - t) }
+        }
 
         // 12 presets, two rows of 6 (FM presets in FM, DAB presets in DAB)
         for (r in 0 until 2) {
@@ -876,7 +888,9 @@ class MainActivity : Activity() {
                 val b = button("") { presetTapped(i) }.apply {
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
                     maxLines = 2
-                    layoutParams = LinearLayout.LayoutParams(0, dp(92), 1f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+                    setPadding(dp(2), 0, dp(2), 0)
+                    layoutParams = LinearLayout.LayoutParams(0, dp(62), 1f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }
                     setOnLongClickListener { presetSave(i); true }
                 }
                 presetButtons.add(b)
@@ -899,6 +913,33 @@ class MainActivity : Activity() {
         root.addView(bottom)
         refresh()
         return root
+    }
+
+    private fun topAreaChanged(h: Int) {
+        textScale = (h / dp(262).toFloat()).coerceIn(0.8f, 2f)
+        val lh = h - dp(16)
+        val lw = minOf(lh * 4 / 3, dp(360))
+        imageView.layoutParams = (imageView.layoutParams as LinearLayout.LayoutParams).apply {
+            width = lw; height = lw * 3 / 4
+        }
+        Log.i(RadioEngine.TAG, "screen: top area ${h * 160 / resources.displayMetrics.densityDpi} dp, text scale %.2f".format(textScale))
+        refresh()
+    }
+
+    /** Size [baseSp] x textScale, smaller if the text is wider than the space beside it. */
+    private fun fitText(v: TextView, baseSp: Float) {
+        var px = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, baseSp * textScale, resources.displayMetrics)
+        val room = textBox.width - textBox.paddingLeft - textBox.paddingRight
+        if (room > 0) {
+            val p = android.text.TextPaint(v.paint).apply { textSize = px }
+            val w = android.text.Layout.getDesiredWidth(v.text, p)
+            if (w > room) px = maxOf(px * room / w * 0.98f, px * 0.4f)
+        }
+        if (Math.abs(v.textSize - px) > 0.5f) v.setTextSize(TypedValue.COMPLEX_UNIT_PX, px)
+    }
+
+    private fun setIfChanged(v: TextView, t: CharSequence) {
+        if (v.text.toString() != t.toString()) v.text = t
     }
 
     private fun presetTapped(i: Int) {
@@ -1054,24 +1095,21 @@ class MainActivity : Activity() {
         val ds = if (dab != null) DabNative.playStatus().split("|", limit = 4) else emptyList()
         if (dab != null) {
             freqView.text = dab.name
-            freqView.setTextSize(TypedValue.COMPLEX_UNIT_SP, nameSize(dab.name))
             psView.text = "DAB  ·  ${dab.ensemble}  ·  ${dab.channel}"
-            rtView.text = ds.getOrElse(3) { "" }.ifEmpty { " " }
+            setIfChanged(rtView, ds.getOrElse(3) { "" }.ifEmpty { " " })
         } else {
             freqView.text = android.text.SpannableStringBuilder(formatMhz(currentFreq())).apply {
                 val s = length
                 append("  MHz")
-                setSpan(android.text.style.AbsoluteSizeSpan(28, true), s, length, 0)
+                setSpan(android.text.style.RelativeSizeSpan(28f / 48f), s, length, 0)
                 setSpan(android.text.style.ForegroundColorSpan(Color.rgb(200, 200, 200)), s, length, 0)
             }
-            freqView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 48f)
             psView.text = rx.rds.ps.trim().ifEmpty { " " }
-            rtView.text = rx.rds.rt.ifEmpty { " " }
+            setIfChanged(rtView, rx.rds.rt.trim().ifEmpty { " " })
         }
         // Build 45: live signal mark; every 5 s it also updates the mark in the station lists
         val mark = RadioEngine.liveMark
-        signalView.text = if (mark < 0 || Scanner.busy || RadioEngine.state != RadioEngine.State.PLAYING) " "
-            else android.text.SpannableStringBuilder("Signal  ").append(SignalMarks.bar(mark))
+        meter.mark = if (Scanner.busy || RadioEngine.state != RadioEngine.State.PLAYING) -1 else mark
         if (mark >= 0 && !Scanner.busy && RadioEngine.state == RadioEngine.State.PLAYING &&
             System.currentTimeMillis() - lastMarkSave >= 5000) {
             lastMarkSave = System.currentTimeMillis()
@@ -1114,8 +1152,11 @@ class MainActivity : Activity() {
         val centred = img == null
         val g = if (centred) Gravity.CENTER_HORIZONTAL else Gravity.START
         textBox.gravity = if (centred) Gravity.CENTER else Gravity.TOP or Gravity.START
-        for (v in listOf(freqView, psView, signalView, rtView, statusView)) v.gravity = g
-        textBox.setPadding(if (centred) dp(90) else 0, dp(4), dp(90), 0)
+        for (v in listOf(freqView, psView, rtView, statusView)) v.gravity = g
+        textBox.setPadding(if (centred) dp(130) else 0, dp(4), dp(130), 0)
+        fitText(freqView, 48f); fitText(psView, 28f); fitText(statusView, 16f)
+        val rtPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 20f * textScale, resources.displayMetrics)
+        if (Math.abs(rtView.textSize - rtPx) > 0.5f) rtView.setTextSize(TypedValue.COMPLEX_UNIT_PX, rtPx)
 
         // FM / DAB switch and TA button (TA flashes during an announcement)
         val r = dp(10).toFloat()
