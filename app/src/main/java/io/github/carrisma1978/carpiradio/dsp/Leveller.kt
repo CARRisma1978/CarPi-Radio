@@ -22,7 +22,7 @@ import kotlin.math.pow
  */
 class Leveller {
     companion object {
-        const val TARGET_DB = -20f        // high-passed RMS, dBFS
+        const val TARGET_DB = -15f        // high-passed RMS, dBFS (build 58: was -20, which turned typical stations down ~5 dB)
         const val MAX_BOOST_DB = 12f
         const val MAX_CUT_DB = -12f
         private const val RATE = 48_000f

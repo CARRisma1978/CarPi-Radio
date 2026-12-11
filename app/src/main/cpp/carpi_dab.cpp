@@ -811,14 +811,19 @@ JNI(jstring, audioStats)(JNIEnv* env, jobject) {
     if (dOk < 0 || dBad < 0) { dOk = fibOk; dBad = fibBad; }    // counters were cleared
     lastFibOk = fibOk; lastFibBad = fibBad;
     int64_t now = duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
-    int64_t prod = g_player.produced, bytes = g_input.totalSamples * 2;
+    int64_t prod = g_player.produced, bytes = g_input.totalSamples * 2, conc = g_player.concealed;
+    // Counters cleared since the last call (station switch): count from zero, not negative.
+    if (prod < lastProduced) lastProduced = 0;
+    if (bytes < lastBytes) lastBytes = 0;
+    if (conc < lastConcealed) lastConcealed = 0;
     double secs = lastNs ? (now - lastNs) / 1e9 : 0;
     double audioPct = secs > 0 ? 100.0 * (prod - lastProduced) / (secs * 96000.0) : 0;
     double iqRate = secs > 0 ? (bytes - lastBytes) / 2 / secs / 1e3 : 0;
-    lastNs = now; lastProduced = prod; lastBytes = bytes; lastConcealed = g_player.concealed;
+    long long fillMs = (long long)((conc - lastConcealed) / 96);   // build 58: was always 0 (read after the update)
+    lastNs = now; lastProduced = prod; lastBytes = bytes; lastConcealed = conc;
     char buf[200];
     std::snprintf(buf, sizeof buf, "fib %d/%d | audio %.0f%% fill-in %lld ms buf %d ms | iq %.0f kS/s fill %d ms drop %lld",
-                  dOk, dBad, audioPct, (long long)(std::max<int64_t>(0, g_player.concealed - lastConcealed) / 96), g_player.pcm.GetRingBufferReadAvailable() / 96,
+                  dOk, dBad, audioPct, fillMs, g_player.pcm.GetRingBufferReadAvailable() / 96,
                   iqRate, g_input.buf.GetRingBufferReadAvailable() / 4096, (long long)g_input.dropped.load());
     return env->NewStringUTF(buf);
 }

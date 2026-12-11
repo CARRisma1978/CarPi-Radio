@@ -896,7 +896,7 @@ class MainActivity : Activity() {
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
                     maxLines = 2
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-                    setPadding(dp(2), 0, dp(2), 0)
+                    setPadding(dp(10), 0, dp(10), 0)     // build 58: text kept off the sides
                     layoutParams = LinearLayout.LayoutParams(0, dp(62), 1f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }
                     setOnLongClickListener { presetSave(i); true }
                 }
