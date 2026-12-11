@@ -51,6 +51,7 @@ class MainActivity : Activity() {
         private val AMBER = Color.rgb(255, 196, 0)
         private val DIM = Color.rgb(130, 140, 150)
         private val BG_DARK = Color.rgb(16, 18, 22)
+        private const val MAX_NAME = 24   // longest preset name (DAB labels are 16)
     }
 
     private lateinit var presets: Presets
@@ -949,19 +950,115 @@ class MainActivity : Activity() {
         if (f > 0) tuneTo(f) else Toast.makeText(this, "Long-press to save the current station here", Toast.LENGTH_SHORT).show()
     }
 
+    /**
+     * Long-press: save the station playing to preset [i]. A dialog shows the name to use,
+     * filled in with the station's name (RDS PS on FM, service label on DAB, or the
+     * preset's own name if it already holds this station), and it can be edited.
+     * The station is taken when the button is pressed, so tuning meanwhile doesn't matter.
+     */
     private fun presetSave(i: Int) {
         val dab = RadioEngine.dabStation
-        if (dab != null) {
-            presets.setDab(i, dab)
-            Log.i(RadioEngine.TAG, "dab preset ${i + 1} saved: ${dab.name} ${dab.channel} ${Integer.toHexString(dab.sid)}")
-            Toast.makeText(this, "Saved to DAB preset ${i + 1}", Toast.LENGTH_SHORT).show()
+        val f = currentFreq()
+        val suggested = if (dab != null) {
+            val old = presets.dab(i)
+            if (old != null && old.sid == dab.sid && old.channel == dab.channel) old.name else dab.name
         } else {
-            presets.set(i, currentFreq())
-            presets.setName(i, RadioEngine.receiver.rds.ps.trim())
-            Toast.makeText(this, "Saved to preset ${i + 1}", Toast.LENGTH_SHORT).show()
+            val old = presets.name(i)
+            if (presets.get(i) == f && old.isNotEmpty()) old else RadioEngine.receiver.rds.ps.trim()
         }
-        refresh()
+        val where = if (dab != null) "DAB preset ${i + 1}" else "preset ${i + 1}"
+        val edit = android.widget.EditText(this).apply {
+            setText(suggested.trim())
+            setSelection(text.length)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f)
+            setTextColor(Color.WHITE)
+            isSingleLine = true
+            filters = arrayOf(android.text.InputFilter.LengthFilter(MAX_NAME))
+            hint = "Station name"
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(8), dp(24), 0)
+            addView(TextView(this@MainActivity).apply {
+                text = if (dab != null) "${dab.name.trim()}  ·  DAB ${dab.channel}" else "FM ${formatMhz(f)} MHz"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+                setTextColor(Color.rgb(170, 175, 180))
+            })
+            addView(edit)
+        }
+        var dlg: AlertDialog? = null
+        fun save() {
+            val name = edit.text.toString().replace(Regex("\\s+"), " ").trim()
+            if (dab != null) {
+                val st = dab.copy(name = name.ifEmpty { dab.name.trim() })
+                presets.setDab(i, st)
+                Log.i(RadioEngine.TAG, "dab preset ${i + 1} saved: '${st.name}' (broadcast '${dab.name.trim()}') ${dab.channel} ${Integer.toHexString(dab.sid)}")
+            } else {
+                presets.set(i, f)
+                presets.setName(i, name)
+                Log.i(RadioEngine.TAG, "preset ${i + 1} saved: ${formatMhz(f)} MHz '$name'")
+            }
+            Toast.makeText(this, "Saved to $where", Toast.LENGTH_SHORT).show()
+            dlg?.dismiss()
+            refresh()
+        }
+        edit.setOnEditorActionListener { _, _, _ -> save(); true }
+        dlg = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Save to $where")
+            .setView(box)
+            .setPositiveButton("Save", null)
+            .setNegativeButton("Cancel", null)
+            .create()
+        dlg.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        dlg.setOnShowListener { dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { save() } }
+        dlg.show()
+        edit.requestFocus()
     }
+
+    /**
+     * Preset label that fits its button: FM = frequency line + name line, DAB = name on up
+     * to 2 lines. The name shrinks from 18 sp down to 12 sp until it fits, then ends in "…".
+     * Recomputed only when the text or the button width changes.
+     */
+    private fun setPresetLabel(b: Button, top: String?, name: String) {
+        val w = b.width - b.paddingLeft - b.paddingRight
+        val key = "$w|$top|$name"
+        if (b.tag == key) return
+        b.tag = key
+        if (w <= 0 || name.isEmpty()) { b.text = top ?: name; return }
+        val paint = android.text.TextPaint(b.paint)
+        val lines = if (top == null) 2 else 1
+        var px = sp(18f)
+        var label: CharSequence = name
+        while (true) {
+            paint.textSize = px
+            val layout = android.text.StaticLayout.Builder.obtain(name, 0, name.length, paint, w)
+                .setMaxLines(lines + 1).build()
+            // fits: no more lines than allowed and no word broken in the middle
+            val words = name.split(" ").maxOf { paint.measureText(it) }
+            if (layout.lineCount <= lines && words <= w) break
+            if (px <= sp(12f)) {
+                label = if (lines == 1) TextUtils.ellipsize(name, paint, w.toFloat(), TextUtils.TruncateAt.END)
+                else {   // first line as it wraps, the rest on line 2 ending in "…"
+                    val l = android.text.StaticLayout.Builder.obtain(name, 0, name.length, paint, w).build()
+                    val cut = l.getLineEnd(0)
+                    name.substring(0, cut).trimEnd() + "\n" +
+                        TextUtils.ellipsize(name.substring(cut).trim(), paint, w.toFloat(), TextUtils.TruncateAt.END)
+                }
+                break
+            }
+            px -= sp(1f)
+        }
+        val sb = android.text.SpannableStringBuilder()
+        if (top != null) sb.append(top).append('\n')
+        val start = sb.length
+        sb.append(label)
+        sb.setSpan(android.text.style.AbsoluteSizeSpan(px.toInt()), start, sb.length, 0)
+        b.text = sb
+    }
+
+    private fun sp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, resources.displayMetrics)
 
     // ---------------------------------------------------------------- FM / DAB switch
 
@@ -1167,17 +1264,13 @@ class MainActivity : Activity() {
             var on = false
             if (dab != null) {
                 val p = presets.dab(i)
-                b.text = p?.name ?: "DAB ${i + 1}"
+                if (p == null) setPresetLabel(b, "DAB ${i + 1}", "") else setPresetLabel(b, null, p.name.trim())
                 on = p != null && p.sid == dab.sid && p.channel == dab.channel
                 b.setTextColor(if (on) AMBER else if (p == null) DIM else Color.WHITE)
             } else {
                 val f = presets.get(i)
                 val name = presets.name(i)
-                b.text = when {
-                    f == 0 -> "FM ${i + 1}"
-                    name.isNotEmpty() -> "${formatMhz(f)}\n$name"
-                    else -> formatMhz(f)
-                }
+                setPresetLabel(b, if (f == 0) "FM ${i + 1}" else formatMhz(f), if (f == 0) "" else name.trim())
                 on = f == currentFreq() && f > 0
                 b.setTextColor(if (on) AMBER else if (f == 0) DIM else Color.WHITE)
             }
