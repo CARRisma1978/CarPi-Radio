@@ -194,10 +194,11 @@ object RadioEngine {
      * in between (build 36 retuned FM for ~2 s on every switch).
      */
     fun switchDab(next: DabStation) {
-        Log.i(TAG, "switch DAB ${dabStation?.name} -> ${next.name}")
+        val same = dabStation?.freqHz == next.freqHz
+        Log.i(TAG, "switch DAB ${dabStation?.name} -> ${next.name}${if (same) " (same ensemble)" else ""}")
         dabPlaying = false
         dabAudio?.let { it.join(1000); dabAudio = null }
-        DabNative.stopPlay()
+        if (!same) DabNative.stopPlay()       // same ensemble: play() keeps the receiver
         dabStation = next
         notifyListeners()
     }

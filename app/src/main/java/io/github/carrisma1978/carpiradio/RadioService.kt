@@ -290,9 +290,72 @@ class RadioService : Service() {
         else if (!ta && RadioEngine.taActive) endTa(giveBackFocus = true)
     }
 
+    /** Centre-screen pop-up over any app during a traffic announcement (needs "Display over
+     *  other apps"); without that permission the heads-up notification is used instead. */
+    private var taPopup: android.view.View? = null
+
+    private fun showTaPopup(station: String): Boolean {
+        if (taPopup != null) return true
+        if (Build.VERSION.SDK_INT >= 23 && !android.provider.Settings.canDrawOverlays(this)) {
+            Log.i(RadioEngine.TAG, "TA pop-up: no 'display over other apps' permission, using the notification")
+            return false
+        }
+        val d = resources.displayMetrics.density
+        fun dp(v: Int) = (v * d).toInt()
+        val amber = android.graphics.Color.rgb(255, 176, 0)
+        val box = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            gravity = android.view.Gravity.CENTER
+            setPadding(dp(32), dp(20), dp(32), dp(20))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(android.graphics.Color.argb(240, 16, 18, 22))
+                setStroke(dp(3), amber); cornerRadius = dp(16).toFloat()
+            }
+            addView(android.widget.TextView(this@RadioService).apply {
+                text = "TRAFFIC ANNOUNCEMENT"; setTextColor(amber); textSize = 34f
+                typeface = android.graphics.Typeface.DEFAULT_BOLD; gravity = android.view.Gravity.CENTER
+            })
+            addView(android.widget.TextView(this@RadioService).apply {
+                text = station; setTextColor(android.graphics.Color.WHITE); textSize = 26f
+                gravity = android.view.Gravity.CENTER; setPadding(0, dp(6), 0, dp(14))
+            })
+            addView(android.widget.Button(this@RadioService).apply {
+                text = "Skip"; textSize = 22f; isAllCaps = false
+                setOnClickListener {
+                    Log.i(RadioEngine.TAG, "TA skipped by the user")
+                    taSuppressed = true
+                    if (RadioEngine.taActive) endTa(giveBackFocus = true) else hideTrafficBanner()
+                }
+            }, android.widget.LinearLayout.LayoutParams(dp(220), dp(64)))
+        }
+        val lp = android.view.WindowManager.LayoutParams(
+            android.view.WindowManager.LayoutParams.WRAP_CONTENT,
+            android.view.WindowManager.LayoutParams.WRAP_CONTENT,
+            if (Build.VERSION.SDK_INT >= 26) android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            else @Suppress("DEPRECATION") android.view.WindowManager.LayoutParams.TYPE_PHONE,
+            android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            android.graphics.PixelFormat.TRANSLUCENT).apply { gravity = android.view.Gravity.CENTER }
+        return try {
+            getSystemService(android.view.WindowManager::class.java).addView(box, lp)
+            taPopup = box
+            true
+        } catch (e: Exception) {
+            Log.w(RadioEngine.TAG, "TA pop-up failed: ${e.message}")
+            false
+        }
+    }
+
+    private fun hideTaPopup() {
+        taPopup?.let { v ->
+            try { getSystemService(android.view.WindowManager::class.java).removeView(v) } catch (_: Exception) {}
+        }
+        taPopup = null
+    }
+
     private fun showTrafficBanner() {
         val ps = RadioEngine.dabStation?.name
             ?: RadioEngine.receiver.rds.ps.trim().ifEmpty { "FM " + formatMhz(RadioEngine.frequencyHz) }
+        if (showTaPopup(ps)) return
         val open = PendingIntent.getActivity(this, 1, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val n = Notification.Builder(this, TRAFFIC_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_alert)
@@ -305,6 +368,7 @@ class RadioService : Service() {
     }
 
     private fun hideTrafficBanner() {
+        hideTaPopup()
         getSystemService(NotificationManager::class.java).cancel(TRAFFIC_NOTIF_ID)
     }
 

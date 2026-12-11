@@ -102,6 +102,11 @@ class MainActivity : Activity() {
         super.onResume()
         synchronized(RadioEngine.listeners) { RadioEngine.listeners.add(listener) }
         main.post(ticker)
+        // Back in CarPi Radio while it waits muted in TA standby: play again (takes the audio back).
+        if (RadioEngine.isRunning && RadioEngine.standby) {
+            Log.i(RadioEngine.TAG, "back in CarPi Radio during TA standby: playing again")
+            RadioService.start(this, RadioEngine.frequencyHz)
+        }
         // Another app (e.g. Poweramp) stopped the radio: coming back to CarPi Radio starts it again.
         if (RadioService.stoppedByOtherApp && !RadioEngine.isRunning) {
             RadioService.stoppedByOtherApp = false
@@ -499,6 +504,17 @@ class MainActivity : Activity() {
             isChecked = presets.fullScreen
             setOnCheckedChangeListener { _, on -> presets.fullScreen = on; applyFullScreen() }
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)))
+
+        box.addView(button("Allow traffic pop-up over other apps") {
+            if (Build.VERSION.SDK_INT >= 23 && !android.provider.Settings.canDrawOverlays(this)) {
+                try {
+                    startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:$packageName")))
+                } catch (e: Exception) {
+                    Toast.makeText(this, "Not available: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            } else Toast.makeText(this, "Already allowed", Toast.LENGTH_SHORT).show()
+        }.apply { layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)) })
 
         box.addView(button("Simulate DAB TA (test)") {
             if (RadioEngine.dabStation == null) Toast.makeText(this, "Play a DAB station first", Toast.LENGTH_SHORT).show()

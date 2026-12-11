@@ -431,7 +431,31 @@ static int audioSubChOf(const Service& s) {
 
 // Tuner already on the channel (Kotlin). Starts the receiver, waits for the
 // service and starts its audio. Returns "" on success, else the reason.
+static int g_rxFreq = 0;                 // channel g_rx is on
+
 std::string playCore(int freqHz, uint32_t sid) {
+    // Same ensemble and the receiver still running: just switch the service, so the
+    // receiver (and the slow SPI logo carousel) carries on.
+    {
+        std::lock_guard<std::mutex> lock(g_playLock);
+        if (g_rx && g_rxFreq == freqHz) {
+            g_cancel = false;
+            Service found(0);
+            bool ok = waitFor([&] {
+                for (const auto& s : g_rx->getServiceList())
+                    if (s.serviceId == sid && g_rx->serviceHasAudioComponent(s)) { found = s; return true; }
+                return false;
+            }, 5000);
+            if (ok && g_rx->playSingleProgramme(g_player, "", found)) {
+                g_player.clear();
+                g_player.clearSlide();
+                g_service = found;
+                g_ownSubCh = g_audioSubCh = audioSubChOf(found);
+                LOGI("dab service %s: switched within the ensemble (receiver kept)", hex(sid).c_str());
+                return "";
+            }
+        }
+    }
     stopPlayCore();
     std::lock_guard<std::mutex> lock(g_playLock);
     g_cancel = false;
@@ -441,6 +465,7 @@ std::string playCore(int freqHz, uint32_t sid) {
     g_input.dropped = 0;
     g_rx = std::make_unique<RadioReceiver>(g_ctl, g_input, dabOptions());
     g_rx->restart(false);
+    g_rxFreq = freqHz;
     Service found(0);
     bool ok = waitFor([&] {
         for (const auto& s : g_rx->getServiceList())
@@ -466,6 +491,13 @@ std::string playCore(int freqHz, uint32_t sid) {
     }
     g_service = found;
     g_ownSubCh = g_audioSubCh = audioSubChOf(found);
+    {   // diagnostics: which data applications (FIG 0/13) the service announces
+        std::string apps;
+        for (const auto& sc : g_rx->getComponents(found))
+            for (const auto& ua : sc.userApplications) { char t[24]; std::snprintf(t, sizeof t, " 0x%03X", ua.type); apps += t; }
+        LOGI("dab service %s: audio subchannel %d, user apps:%s (0x002 = slideshow), spi components %zu",
+             hex(sid).c_str(), g_ownSubCh, apps.empty() ? " none" : apps.c_str(), g_rx->getSpiComponents().size());
+    }
     g_playStart = std::chrono::steady_clock::now();
     return "";
 }
@@ -533,7 +565,7 @@ JNI(jint, pollExtras)(JNIEnv*, jobject) {
             g_spiTries++;
             size_t n = g_rx->startSpiDecoding(g_logos);
             if (n > 0) g_spiStarted = true;
-            if (n > 0 || g_spiTries == 12) LOGI("dab spi: %zu subchannel(s) decoding (try %d)", n, g_spiTries);
+            LOGI("dab spi: %zu subchannel(s) decoding (try %d)", n, g_spiTries);
         }
     }
     return g_logos.version.load();
