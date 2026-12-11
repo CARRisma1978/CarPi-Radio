@@ -724,6 +724,12 @@ void FIBProcessor::FIG0Extension18(uint8_t *d)
         AsuFlags = getBits (d, offset + 16, 16);
         //     std::clog << "fib-processor:" << "Announcement %d for SId %d with %d clusters\n",
         //                      AsuFlags, SId, NumClusters) << std::endl;
+        // CarPi Radio (local change): remember which announcements the service supports
+        AnnouncementSupport sup;
+        sup.flags = AsuFlags;
+        for (int i = 0; i < NumClusters && (offset + 40 + i * 8) / 8 < Length + 1; i++)
+            sup.clusters.push_back(getBits_8(d, offset + 40 + i * 8));
+        announcementSupport[SId] = sup;
         offset += 40 + NumClusters * 8;
     }
     (void)SId;
@@ -758,6 +764,12 @@ void FIBProcessor::FIG0Extension19(uint8_t *d)
         }
 
         //     fprintf(stderr,"\n");
+        // CarPi Radio (local change): announcement switching state of the cluster
+        AnnouncementSwitch sw;
+        sw.flags = aswFlags;
+        sw.subChId = subChId;
+        sw.seen = std::chrono::steady_clock::now();
+        announcementSwitch[clusterId] = sw;
         (void)clusterId;
         (void)new_flag;
         (void)subChId;
@@ -1397,12 +1409,33 @@ void FIBProcessor::clearEnsembleLocked()
     changeOccurrence = -1;
     services.clear();
     announcedServiceCount = 0;
+    announcementSupport.clear();
+    announcementSwitch.clear();
     // after a retune the label of the previous ensemble must not be shown
     ensembleId = 0;
     ensembleLabel = DabLabel();
     serviceRepeatCount.clear();
     timeLastServiceDecrement = std::chrono::steady_clock::now();
     timeLastFCT0Frame = std::chrono::system_clock::now();
+}
+
+uint16_t FIBProcessor::getAnnouncements(uint32_t sId, int maxAgeMs,
+        uint16_t& active, int& subChId) const
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    active = 0;
+    subChId = -1;
+    auto it = announcementSupport.find((uint16_t)sId);
+    if (it == announcementSupport.end()) return 0;
+    const auto now = std::chrono::steady_clock::now();
+    for (uint8_t c : it->second.clusters) {
+        auto w = announcementSwitch.find(c);
+        if (w == announcementSwitch.end()) continue;
+        auto age = std::chrono::duration_cast<std::chrono::milliseconds>(now - w->second.seen).count();
+        uint16_t f = w->second.flags & it->second.flags;
+        if (age <= maxAgeMs && f) { active |= f; subChId = w->second.subChId; }
+    }
+    return it->second.flags;
 }
 
 std::vector<Service> FIBProcessor::getServiceList() const

@@ -67,6 +67,7 @@ class RadioService : Service() {
     private var lastTitle = ""
     private var lastText = ""
     private var lastState = -1
+    private var lastArt = -1
 
     private val listener: () -> Unit = { main.post { refresh() } }
 
@@ -75,6 +76,7 @@ class RadioService : Service() {
     override fun onCreate() {
         super.onCreate()
         presets = Presets(this)
+        io.github.carrisma1978.carpiradio.dab.DabImages.init(java.io.File(filesDir, "logos"))
         audioManager = getSystemService(AudioManager::class.java)
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL_ID, "Radio", NotificationManager.IMPORTANCE_LOW))
@@ -211,11 +213,21 @@ class RadioService : Service() {
     /** Another app took the audio for good. */
     private fun lostToOtherApp() {
         if (!RadioEngine.isRunning) return
-        if (RadioEngine.dabStation != null) {
-            // DAB TA standby comes in step 5; until then stop and free the dongle.
-            // presets.lastDab is kept, so Play brings the same DAB station back.
-            Log.i(RadioEngine.TAG, "audio focus lost in DAB: radio stopped")
-            toast("Radio stopped")
+        val dab = RadioEngine.dabStation
+        if (dab != null) {
+            if (presets.taEnabled && RadioEngine.dabTp && !Scanner.busy) {
+                // DAB TA standby: keep decoding, muted, until a traffic announcement (FIG 0/19)
+                RadioEngine.standby = true
+                RadioEngine.setMuted(true)
+                RadioEngine.setPaused(false)
+                toast("Radio muted: DAB TA standby")
+                Log.i(RadioEngine.TAG, "DAB TA standby on ${dab.name}")
+                refresh()
+                return
+            }
+            // presets.lastDab is kept, so coming back brings the same DAB station back.
+            Log.i(RadioEngine.TAG, "audio focus lost in DAB: radio stopped (ta=${presets.taEnabled} tp=${RadioEngine.dabTp})")
+            toast(if (presets.taEnabled) "Radio stopped (this DAB station has no traffic announcements)" else "Radio stopped")
             stopRadio()
             stoppedByOtherApp = true
             return
@@ -249,15 +261,21 @@ class RadioService : Service() {
         if (!granted) { taSuppressed = true; return }
         RadioEngine.taActive = true
         RadioEngine.receiver.rdsOnly = false
+        val sub = RadioEngine.dabTaSubCh
+        if (RadioEngine.dabStation != null && sub >= 0) {
+            // announcement on another subchannel (e.g. a sister service): decode that one meanwhile
+            io.github.carrisma1978.carpiradio.dab.DabNative.switchAudio(sub)
+        }
         RadioEngine.setMuted(false)
         showTrafficBanner()
-        Log.i(RadioEngine.TAG, "TA started")
+        Log.i(RadioEngine.TAG, "TA started" + if (RadioEngine.dabStation != null) " (DAB, subchannel $sub)" else "")
     }
 
     private fun endTa(giveBackFocus: Boolean) {
         RadioEngine.taActive = false
         RadioEngine.receiver.rdsOnly = true
         RadioEngine.setMuted(true)
+        if (RadioEngine.dabStation != null) io.github.carrisma1978.carpiradio.dab.DabNative.switchAudio(-1)
         hideTrafficBanner()
         if (giveBackFocus) audioManager.abandonAudioFocusRequest(taFocusRequest)
         Log.i(RadioEngine.TAG, "TA ended")
@@ -266,14 +284,15 @@ class RadioService : Service() {
     private fun checkTa() {
         if (!RadioEngine.standby) return
         if (!presets.taEnabled || !RadioEngine.isRunning) { stopRadio(); return }
-        val ta = RadioEngine.receiver.rds.ta
+        val ta = if (RadioEngine.dabStation != null) RadioEngine.dabTa else RadioEngine.receiver.rds.ta
         if (!ta) taSuppressed = false
         if (ta && !RadioEngine.taActive && !taSuppressed) startTa()
         else if (!ta && RadioEngine.taActive) endTa(giveBackFocus = true)
     }
 
     private fun showTrafficBanner() {
-        val ps = RadioEngine.receiver.rds.ps.trim().ifEmpty { "FM " + formatMhz(RadioEngine.frequencyHz) }
+        val ps = RadioEngine.dabStation?.name
+            ?: RadioEngine.receiver.rds.ps.trim().ifEmpty { "FM " + formatMhz(RadioEngine.frequencyHz) }
         val open = PendingIntent.getActivity(this, 1, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val n = Notification.Builder(this, TRAFFIC_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_alert)
@@ -308,7 +327,12 @@ class RadioService : Service() {
             // DAB: station name, and the DLS (DAB radio text) as the second line
             val dls = io.github.carrisma1978.carpiradio.dab.DabNative.playStatus()
                 .split("|", limit = 4).getOrElse(3) { "" }.trim()
-            return "${dab.name}  (DAB)" to dls.ifEmpty { dab.ensemble }
+            val text = when {
+                RadioEngine.taActive -> "Traffic announcement"
+                RadioEngine.standby -> "DAB TA standby (muted)"
+                else -> dls.ifEmpty { dab.ensemble }
+            }
+            return "${dab.name}  (DAB)" to text
         }
         val rds = RadioEngine.receiver.rds
         val freq = formatMhz(RadioEngine.frequencyHz) + " MHz"
@@ -344,13 +368,17 @@ class RadioService : Service() {
                 .build())
             lastState = st
         }
-        if (title != lastTitle || text != lastText) {
+        val artVer = io.github.carrisma1978.carpiradio.dab.DabImages.version
+        if (title != lastTitle || text != lastText || artVer != lastArt) {
+            // DAB: station logo (else the slide) as the artwork
+            val art = if (RadioEngine.dabStation != null) io.github.carrisma1978.carpiradio.dab.DabImages.let { it.logo ?: it.slide } else null
             session.setMetadata(MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE, title)
                 .putString(MediaMetadata.METADATA_KEY_ARTIST, text)
                 .putString(MediaMetadata.METADATA_KEY_ALBUM, "CarPi Radio")
+                .apply { if (art != null) putBitmap(MediaMetadata.METADATA_KEY_ART, art) }
                 .build())
-            lastTitle = title; lastText = text
+            lastTitle = title; lastText = text; lastArt = artVer
             if (RadioEngine.isRunning) {
                 getSystemService(NotificationManager::class.java).notify(NOTIF_ID, buildNotification())
             }
@@ -372,6 +400,10 @@ class RadioService : Service() {
             .setContentText(text)
             .setContentIntent(open)
             .setOngoing(true)
+            .apply {
+                val art = if (RadioEngine.dabStation != null) io.github.carrisma1978.carpiradio.dab.DabImages.let { it.logo ?: it.slide } else null
+                if (art != null) setLargeIcon(art)
+            }
             .setStyle(Notification.MediaStyle().setMediaSession(session.sessionToken))
             .build()
     }

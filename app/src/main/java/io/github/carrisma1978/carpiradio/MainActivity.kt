@@ -26,6 +26,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
@@ -53,6 +54,9 @@ class MainActivity : Activity() {
     private lateinit var freqView: TextView
     private lateinit var psView: TextView
     private lateinit var rtView: TextView
+    /** DAB slideshow / station logo, left of the station text (hidden on FM). */
+    private lateinit var imageView: ImageView
+    private var shownImage: android.graphics.Bitmap? = null
     private lateinit var statusView: TextView
     private lateinit var playButton: Button
     private lateinit var pageButton: Button
@@ -72,6 +76,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         presets = Presets(this)
+        io.github.carrisma1978.carpiradio.dab.DabImages.init(java.io.File(filesDir, "logos"))
         io.github.carrisma1978.carpiradio.dab.DabNative.logStatus()
         // DAB test dumps (dab.mp2 / dab.wav / dab.iq) are off; to turn them on again for a
         // test: DabNative.setDumpDir(getExternalFilesDir(null)!!.absolutePath)
@@ -495,6 +500,14 @@ class MainActivity : Activity() {
             setOnCheckedChangeListener { _, on -> presets.fullScreen = on; applyFullScreen() }
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)))
 
+        box.addView(button("Simulate DAB TA (test)") {
+            if (RadioEngine.dabStation == null) Toast.makeText(this, "Play a DAB station first", Toast.LENGTH_SHORT).show()
+            else {
+                RadioEngine.simulateDabTa()
+                Toast.makeText(this, "DAB TP now, traffic announcement in 10 s for 30 s", Toast.LENGTH_LONG).show()
+            }
+        }.apply { layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)) })
+
         box.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(button("Export radio.cfg") { exportCfg() })
@@ -503,7 +516,7 @@ class MainActivity : Activity() {
 
         AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
             .setTitle("Options")
-            .setView(box)
+            .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("Done", null)
             .show()
     }
@@ -642,10 +655,21 @@ class MainActivity : Activity() {
             setTextColor(Color.rgb(130, 140, 150)); setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             gravity = Gravity.CENTER
         }
-        root.addView(freqView)
-        root.addView(psView)
-        root.addView(rtView)
-        root.addView(statusView)
+        imageView = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            adjustViewBounds = false
+            visibility = View.GONE
+        }
+        val text = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(freqView); addView(psView); addView(rtView); addView(statusView)
+        }
+        root.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(imageView, LinearLayout.LayoutParams(dp(240), dp(180)).apply { setMargins(0, dp(4), dp(12), dp(4)) })
+            addView(text, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        })
 
         root.addView(row(
             button("◀◀ Seek") { seek(-1) },
@@ -735,9 +759,19 @@ class MainActivity : Activity() {
             st == RadioEngine.State.ERROR -> "Error: ${RadioEngine.error}"
             st == RadioEngine.State.STOPPED -> "Stopped"
             st == RadioEngine.State.CONNECTING -> "Connecting to SDR driver…"
-            dab != null -> String.format("DAB  ·  %s  ·  %s  ·  %s  ·  CPU %.0f%%",
-                if (st == RadioEngine.State.PAUSED) "Paused" else "Playing",
+            dab != null -> String.format("DAB  ·  %s  ·  %s  ·  %s%s  ·  CPU %.0f%%",
+                when {
+                    RadioEngine.taActive -> "TRAFFIC ANNOUNCEMENT"
+                    RadioEngine.standby -> "TA standby (muted)"
+                    st == RadioEngine.State.PAUSED -> "Paused"
+                    else -> "Playing"
+                },
                 ds.getOrElse(0) { "" }.ifBlank { "starting…" }, ds.getOrElse(1) { "" },
+                when {
+                    !RadioEngine.dabTp -> ""
+                    presets.taEnabled -> "  ·  TP  ·  TA on"
+                    else -> "  ·  TP  ·  TA off"
+                },
                 RadioEngine.cpuLoad * 100)
             else -> {
                 val what = when {
@@ -755,6 +789,18 @@ class MainActivity : Activity() {
                     if (rx.stereo && rx.stereoAllowed) "Stereo" else "Mono",
                     if (rx.rds.synced) "✓" else "–", traffic, RadioEngine.cpuLoad * 100)
             }
+        }
+        // DAB picture: slideshow of the station playing, else its saved logo
+        val img = when {
+            dab == null -> null
+            RadioEngine.dabStation?.let { it.sid == dab.sid && it.channel == dab.channel } == true ->
+                io.github.carrisma1978.carpiradio.dab.DabImages.current()
+            else -> io.github.carrisma1978.carpiradio.dab.DabImages.logoFor(dab.sid)
+        }
+        if (img !== shownImage) {
+            shownImage = img
+            imageView.setImageBitmap(img)
+            imageView.visibility = if (img != null) View.VISIBLE else View.GONE
         }
         playButton.text = if (st == RadioEngine.State.PLAYING && !RadioEngine.standby) "Pause" else "Play"
         pageButton.text = "Page\n${page + 1}/2"

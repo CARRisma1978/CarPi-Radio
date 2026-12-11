@@ -92,6 +92,10 @@ class RadioReceiver {
         /* Packet mode components that carry or may carry SPI */
         std::vector<ServiceComponent> getSpiComponents(void) const;
 
+        /* CarPi Radio (local change): see FIBProcessor::getAnnouncements */
+        uint16_t getAnnouncements(uint32_t sId, int maxAgeMs, uint16_t& active, int& subChId) const
+        { return ficHandler.fibProcessor.getAnnouncements(sId, maxAgeMs, active, subChId); }
+
         uint16_t getEnsembleId(void) const;
         uint8_t getEnsembleEcc(void) const;
 

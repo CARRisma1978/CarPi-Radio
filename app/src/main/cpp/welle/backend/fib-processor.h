@@ -60,6 +60,13 @@ class FIBProcessor {
         Subchannel getSubchannel(const ServiceComponent& sc) const;
         // Packet mode components that carry or may carry SPI
         std::vector<ServiceComponent> getSpiComponents() const;
+
+        /* CarPi Radio (local change): announcements. Returns the service's
+         * ASu flags (FIG 0/18, 0 if none). active = ASw flags (FIG 0/19) of
+         * one of the service's clusters seen within maxAgeMs and supported by
+         * the service, subChId = the subchannel carrying it (-1 if none). */
+        uint16_t getAnnouncements(uint32_t sId, int maxAgeMs,
+                uint16_t& active, int& subChId) const;
         std::chrono::system_clock::time_point getTimeLastFCT0Frame() const;
 
         // Called when a multiplex reconfiguration takes effect, with the
@@ -142,6 +149,15 @@ class FIBProcessor {
         bool timeOffsetReceived = false;
         dab_date_time_t dateTime = {};
         mutable std::mutex mutex;
+
+        // CarPi Radio (local change): FIG 0/18 support per SId, FIG 0/19 switching per cluster
+        struct AnnouncementSupport { uint16_t flags = 0; std::vector<uint8_t> clusters; };
+        struct AnnouncementSwitch {
+            uint16_t flags = 0; int subChId = -1;
+            std::chrono::steady_clock::time_point seen;
+        };
+        std::unordered_map<uint16_t, AnnouncementSupport> announcementSupport;
+        std::unordered_map<uint8_t, AnnouncementSwitch> announcementSwitch;
         uint16_t ensembleId = 0;
         uint8_t ensembleEcc = 0;
         DabLabel ensembleLabel;

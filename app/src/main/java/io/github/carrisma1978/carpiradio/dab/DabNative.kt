@@ -43,6 +43,19 @@ object DabNative {
     external fun playStatus(): String
     /** Log only: decode speed, audio buffer, underruns, IQ rate and drops. */
     external fun audioStats(): String
+    /** Announcements of the service playing: {ASu flags (FIG 0/18), active ASw flags (FIG 0/19,
+     *  seen in the last 3 s), subchannel carrying it (-1), own subchannel, subchannel decoded}. */
+    external fun announcements(): IntArray
+    /** Decode subchannel [subCh] (an announcement on another service); < 0 = own audio again. */
+    external fun switchAudio(subCh: Int): Boolean
+    /** Folder for station logos (SPI): <sid hex>.img */
+    external fun setLogoDir(dir: String)
+    /** Every 0.5 s while playing: starts logo decoding when possible; returns the logo version. */
+    external fun pollExtras(): Int
+    /** Slideshow: changes when a new slide arrives (or the slide is cleared). */
+    external fun slideVersion(): Int
+    /** The latest slide (JPEG/PNG bytes), null if none. */
+    external fun slide(): ByteArray?
     /** Makes a running scanChannel return early. */
     external fun cancel()
 

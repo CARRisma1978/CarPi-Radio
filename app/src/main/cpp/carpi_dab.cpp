@@ -15,6 +15,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -322,7 +323,20 @@ public:
     void onNewDynamicLabel(const std::string& l) override {
         std::lock_guard<std::mutex> g(textLock); dls = trim(l);
     }
-    void onMOT(const mot_file_t&) override {}
+    // Slideshow (MOT): the latest slide, JPEG or PNG bytes. Kotlin polls slideVersion.
+    std::mutex slideLock;
+    std::vector<uint8_t> slide;
+    std::atomic<int> slideVersion{0};
+    void onMOT(const mot_file_t& f) override {
+        if (f.data.empty()) return;
+        { std::lock_guard<std::mutex> g(slideLock); slide = f.data; }
+        slideVersion++;
+        LOGI("dab slide: %zu bytes type %d '%s'", f.data.size(), f.content_sub_type, f.content_name.c_str());
+    }
+    void clearSlide() {
+        { std::lock_guard<std::mutex> g(slideLock); slide.clear(); }
+        slideVersion++;
+    }
     void onPADLengthError(size_t, size_t) override {}
 
 private:
@@ -349,11 +363,70 @@ static Player g_player;
 static std::string g_dumpDir;
 static std::unique_ptr<RadioReceiver> g_rx;
 static std::mutex g_playLock;
+static Service g_service(0);             // the service playing (for announcements)
+static int g_ownSubCh = -1;              // its audio subchannel
+static int g_audioSubCh = -1;            // subchannel being decoded (differs during an announcement)
+static std::chrono::steady_clock::time_point g_playStart;
+static bool g_spiStarted = false;
+static int g_spiTries = 0;
+
+// ---- Station logos (SPI, ETSI TS 102 818) ---------------------------------------
+// Logos arrive in several sizes; the best one per service goes to <logoDir>/<sid hex>.img
+// (square preferred, largest up to 600 px). Kotlin shows it while the station plays.
+class LogoSink : public DataServiceHandlerInterface {
+public:
+    std::string dir;
+    std::atomic<int> version{0};
+    std::mutex lock;
+    std::unordered_map<uint32_t, int> best;   // sid -> score of the saved logo
+    static int score(const service_logo_t& l) {
+        int w = l.width, h = l.height;
+        if (w <= 0 || h <= 0) return 1;
+        int side = std::min(std::max(w, h), 600);
+        return w == h ? 10000 + side : std::min(w, h);
+    }
+    void onServiceLogo(const service_logo_t& l) override {
+        if (dir.empty() || l.data.empty()) return;
+        uint32_t sid = l.sId & 0xFFFF;
+        int sc = score(l);
+        {
+            std::lock_guard<std::mutex> g(lock);
+            auto it = best.find(sid);
+            if (it != best.end() && it->second > sc) return;
+            best[sid] = sc;
+        }
+        char name[32];
+        std::snprintf(name, sizeof name, "/%x.img", sid);
+        std::string path = dir + name, tmp = path + ".tmp";
+        FILE* f = std::fopen(tmp.c_str(), "wb");
+        if (!f) return;
+        std::fwrite(l.data.data(), 1, l.data.size(), f);
+        std::fclose(f);
+        std::rename(tmp.c_str(), path.c_str());
+        version++;
+        LOGI("dab logo %x: %dx%d %s %zu bytes", sid, l.width, l.height, l.mimeType.c_str(), l.data.size());
+    }
+};
+static LogoSink g_logos;
 
 void stopPlayCore() {
     std::lock_guard<std::mutex> lock(g_playLock);
     if (g_rx) { g_rx->stop(); g_rx.reset(); }
     g_player.clear();
+    g_player.clearSlide();
+    g_service = Service(0);
+    g_ownSubCh = g_audioSubCh = -1;
+    g_spiStarted = false;
+    g_spiTries = 0;
+}
+
+static int audioSubChOf(const Service& s) {
+    for (const auto& sc : g_rx->getComponents(s))
+        if (sc.transportMode() == TransportMode::Audio) {
+            auto sub = g_rx->getSubchannel(sc);
+            if (sub.valid()) return sub.subChId;
+        }
+    return -1;
 }
 
 // Tuner already on the channel (Kotlin). Starts the receiver, waits for the
@@ -391,6 +464,9 @@ std::string playCore(int freqHz, uint32_t sid) {
         g_rx->stop(); g_rx.reset();
         return "no audio subchannel";
     }
+    g_service = found;
+    g_ownSubCh = g_audioSubCh = audioSubChOf(found);
+    g_playStart = std::chrono::steady_clock::now();
     return "";
 }
 
@@ -399,6 +475,79 @@ JNI(jstring, play)(JNIEnv* env, jobject, jint freqHz, jint sid) {
 }
 
 JNI(void, stopPlay)(JNIEnv*, jobject) { stopPlayCore(); }
+
+// Announcements of the service playing: {ASu flags, active ASw flags, subchannel carrying
+// the announcement (-1 none), own subchannel, subchannel being decoded}. Never blocks:
+// zeros while play() is starting a station.
+JNI(jintArray, announcements)(JNIEnv* env, jobject) {
+    jint r[5] = {0, 0, -1, -1, -1};
+    std::unique_lock<std::mutex> lock(g_playLock, std::try_to_lock);
+    if (lock.owns_lock() && g_rx && g_service.serviceId) {
+        uint16_t active = 0; int sub = -1;
+        r[0] = g_rx->getAnnouncements(g_service.serviceId, 3000, active, sub);
+        r[1] = active; r[2] = sub; r[3] = g_ownSubCh; r[4] = g_audioSubCh;
+    }
+    jintArray a = env->NewIntArray(5);
+    env->SetIntArrayRegion(a, 0, 5, r);
+    return a;
+}
+
+// Decode the audio of subchannel subCh (an announcement on another service), or the
+// service's own audio again when subCh < 0. Returns false if no service uses subCh.
+JNI(jboolean, switchAudio)(JNIEnv*, jobject, jint subCh) {
+    std::lock_guard<std::mutex> lock(g_playLock);
+    if (!g_rx || !g_service.serviceId) return false;
+    if (subCh < 0 || subCh == g_ownSubCh) {
+        if (g_audioSubCh == g_ownSubCh) return true;
+        bool ok = g_rx->playSingleProgramme(g_player, "", g_service);
+        if (ok) g_audioSubCh = g_ownSubCh;
+        LOGI("dab audio back to own subchannel %d: %s", g_ownSubCh, ok ? "ok" : "failed");
+        return ok;
+    }
+    for (const auto& s : g_rx->getServiceList()) {
+        if (audioSubChOf(s) != subCh) continue;
+        bool ok = g_rx->playSingleProgramme(g_player, "", s);
+        if (ok) g_audioSubCh = subCh;
+        LOGI("dab audio to subchannel %d (%s): %s", subCh, s.serviceLabel.fig1_label_utf8().c_str(), ok ? "ok" : "failed");
+        return ok;
+    }
+    LOGI("dab audio: no service on subchannel %d", subCh);
+    return false;
+}
+
+JNI(void, setLogoDir)(JNIEnv* env, jobject, jstring dir) {
+    const char* c = env->GetStringUTFChars(dir, nullptr);
+    g_logos.dir = c;
+    env->ReleaseStringUTFChars(dir, c);
+}
+
+// Called every 0.5 s while DAB plays: starts SPI (logo) decoding once the ensemble's
+// SPI components are known (tried from 3 s after play, every 5 s, up to 60 s).
+// Returns the logo version (changes when a logo file was written).
+JNI(jint, pollExtras)(JNIEnv*, jobject) {
+    std::unique_lock<std::mutex> lock(g_playLock, std::try_to_lock);
+    if (lock.owns_lock() && g_rx && g_service.serviceId && !g_spiStarted && g_spiTries < 12 && !g_logos.dir.empty()) {
+        auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - g_playStart).count();
+        if (ms >= 3000 + 5000 * g_spiTries) {
+            g_spiTries++;
+            size_t n = g_rx->startSpiDecoding(g_logos);
+            if (n > 0) g_spiStarted = true;
+            if (n > 0 || g_spiTries == 12) LOGI("dab spi: %zu subchannel(s) decoding (try %d)", n, g_spiTries);
+        }
+    }
+    return g_logos.version.load();
+}
+
+JNI(jint, slideVersion)(JNIEnv*, jobject) { return g_player.slideVersion.load(); }
+
+JNI(jbyteArray, slide)(JNIEnv* env, jobject) {
+    std::lock_guard<std::mutex> g(g_player.slideLock);
+    if (g_player.slide.empty()) return nullptr;
+    jbyteArray a = env->NewByteArray((jsize)g_player.slide.size());
+    env->SetByteArrayRegion(a, 0, (jsize)g_player.slide.size(), (const jbyte*)g_player.slide.data());
+    return a;
+}
 
 // TEST: records `ms` of raw IQ to <dumpDir>/dab.iq (u8 I/Q pairs, 2.048 MS/s) and
 // returns the average spectrum: 32 bins of 64 kHz from -1024 to +1024 kHz,

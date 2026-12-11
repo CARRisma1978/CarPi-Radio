@@ -56,6 +56,15 @@ object RadioEngine {
     @Volatile var spectrumSink: ((ByteArray, Int) -> Unit)? = null
     /** DAB station playing (or starting), null in FM mode. */
     @Volatile var dabStation: DabStation? = null; private set
+    /** DAB station supports traffic announcements (FIG 0/18 ASu flags) - the DAB "TP". */
+    @Volatile var dabTp = false; private set
+    /** DAB traffic announcement on now (FIG 0/19) - the DAB "TA". */
+    @Volatile var dabTa = false; private set
+    /** Subchannel carrying the announcement (-1 = unknown / own). */
+    @Volatile var dabTaSubCh = -1; private set
+    /** TEST: simulated DAB TA (System.currentTimeMillis()): TP from simStart, TA from +10 s to +40 s. */
+    @Volatile private var simStart = 0L
+    private const val ANN_TRAFFIC = 0x0003       // ASu/ASw b0 alarm, b1 road traffic flash
     /** DAB mode: the read loop feeds IQ to the DAB decoder and plays its audio. */
     @Volatile private var dabPlaying = false
     private val dabPcm = ShortArray(4800)          // 50 ms of 48 kHz stereo
@@ -193,6 +202,31 @@ object RadioEngine {
         notifyListeners()
     }
 
+    /** TEST: pretend the DAB station has TP now, and a traffic announcement from +10 s to +40 s. */
+    fun simulateDabTa() {
+        simStart = System.currentTimeMillis()
+        Log.i(TAG, "simulated DAB TA: TP now, TA in 10 s for 30 s")
+    }
+
+    /** Every 0.5 s in DAB: announcement state + pictures. */
+    private fun pollDab(st: DabStation) {
+        val a = DabNative.announcements()
+        val t = System.currentTimeMillis() - simStart
+        val sim = simStart > 0 && t < 50_000
+        val tp = (a[0] and ANN_TRAFFIC) != 0 || sim
+        val ta = (a[1] and ANN_TRAFFIC) != 0 || (sim && t in 10_000..40_000)
+        val sub = if ((a[1] and ANN_TRAFFIC) != 0) a[2] else -1
+        if (tp != dabTp || ta != dabTa || sub != dabTaSubCh) {
+            Log.i(TAG, "dab %s: tp=%b ta=%b asu=%04x asw=%04x subch %d own %d%s".format(st.name, tp, ta,
+                a[0], a[1], a[2], a[3], if (sim) " (simulated)" else ""))
+            dabTp = tp; dabTa = ta; dabTaSubCh = sub
+            notifyListeners()
+        }
+        val v = io.github.carrisma1978.carpiradio.dab.DabImages.version
+        io.github.carrisma1978.carpiradio.dab.DabImages.poll(st.sid)
+        if (v != io.github.carrisma1978.carpiradio.dab.DabImages.version) notifyListeners()
+    }
+
     /** Back to FM (any FM tuning, scan or seek calls this): stops the DAB decoder,
      *  restores the FM sample rate and auto gain, retunes the FM station. */
     fun leaveDab() {
@@ -202,6 +236,8 @@ object RadioEngine {
         dabStation = null
         dabAudio?.let { it.join(1000); dabAudio = null }
         DabNative.stopPlay()
+        dabTp = false; dabTa = false; dabTaSubCh = -1; simStart = 0
+        io.github.carrisma1978.carpiradio.dab.DabImages.clear()
         setSampleRate(FmReceiver.IN_RATE)
         setGain(null)
         tune(frequencyHz)
@@ -343,6 +379,7 @@ object RadioEngine {
                 busyNs += System.nanoTime() - t0
                 blocks++
                 blockCount++
+                if (dabPlaying && blockCount % 25 == 0L) dabStation?.let { pollDab(it) }
 
                 if (dab) {
                     // track owned by dabAudioLoop
