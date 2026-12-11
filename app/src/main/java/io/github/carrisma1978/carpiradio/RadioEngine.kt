@@ -406,7 +406,7 @@ object RadioEngine {
         if (ds != null) {
             val p = DabNative.playStatus().split('|')
             Log.i(TAG, "DAB %s %s %s: %s, mark %d (%s), errors: %s | %s | track under %d | %s | cpu %.0f%% %s".format(
-                ds.channel, ds.name, playMode(), io.github.carrisma1978.carpiradio.dab.shortMode(p.getOrElse(0) { "" }),
+                ds.channel, ds.name, playMode(), io.github.carrisma1978.carpiradio.dab.shortMode(p.getOrElse(0) { "" }).replace("…", ""),
                 liveMark, p.getOrElse(2) { "" }, p.getOrElse(1) { "" }, DabNative.audioStats(), underruns,
                 leveller.logText(), cpuLoad * 100, driverLog()))
         } else {

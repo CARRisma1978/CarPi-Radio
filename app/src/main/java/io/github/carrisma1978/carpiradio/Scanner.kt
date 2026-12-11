@@ -299,7 +299,7 @@ object Scanner {
                     // to FM when another DAB station was playing: go back to that one.
                     if (err != null && !cancelled && from != null && from != st) {
                         Log.i(TAG, "dab play ${st.name} failed ($err): back to ${from.name}")
-                        retryText = "${st.name}: no signal. Back to ${from.name}…"
+                        retryText = "${st.name}: signal too weak. Back to ${from.name}…"
                         RadioEngine.notifyListeners()
                         RadioEngine.switchDab(from)
                         if (from.freqHz != st.freqHz) {
