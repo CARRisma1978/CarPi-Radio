@@ -57,7 +57,7 @@ class MainActivity : Activity() {
     private lateinit var root: LinearLayout
     private lateinit var freqView: TextView
     private lateinit var psView: TextView
-    private lateinit var rtView: TextView
+    private lateinit var rtView: ScrollingTextView
     /** DAB slideshow / station logo, left of the station text (hidden on FM). */
     private lateinit var imageView: ImageView
     private var shownImage: android.graphics.Bitmap? = null
@@ -822,13 +822,7 @@ class MainActivity : Activity() {
         freqView = label(48f, Color.WHITE).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
         psView = label(28f, AMBER).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
         meter = SignalMeterView(this)
-        rtView = label(20f, Color.rgb(200, 200, 200)).apply {
-            isSingleLine = true
-            ellipsize = TextUtils.TruncateAt.MARQUEE
-            marqueeRepeatLimit = -1
-            setHorizontallyScrolling(true)
-            isSelected = true                // marquee runs only on a selected view
-        }
+        rtView = ScrollingTextView(this).apply { color = Color.rgb(200, 200, 200) }
         statusView = label(16f, Color.rgb(130, 140, 150)).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
         imageView = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
@@ -1094,18 +1088,18 @@ class MainActivity : Activity() {
         // DAB status: "<mode> <rate> Hz|frame f aac a rs r|snr s|<dynamic label>"
         val ds = if (dab != null) DabNative.playStatus().split("|", limit = 4) else emptyList()
         if (dab != null) {
-            freqView.text = dab.name
-            psView.text = "DAB  ·  ${dab.ensemble}  ·  ${dab.channel}"
-            setIfChanged(rtView, ds.getOrElse(3) { "" }.ifEmpty { " " })
+            setIfChanged(freqView, dab.name)
+            setIfChanged(psView, "DAB  ·  ${dab.ensemble}  ·  ${dab.channel}")
+            rtView.setText(ds.getOrElse(3) { "" }.trim())
         } else {
-            freqView.text = android.text.SpannableStringBuilder(formatMhz(currentFreq())).apply {
+            if (!freqView.text.startsWith(formatMhz(currentFreq()) + "  ")) freqView.text = android.text.SpannableStringBuilder(formatMhz(currentFreq())).apply {
                 val s = length
                 append("  MHz")
                 setSpan(android.text.style.RelativeSizeSpan(28f / 48f), s, length, 0)
                 setSpan(android.text.style.ForegroundColorSpan(Color.rgb(200, 200, 200)), s, length, 0)
             }
-            psView.text = rx.rds.ps.trim().ifEmpty { " " }
-            setIfChanged(rtView, rx.rds.rt.trim().ifEmpty { " " })
+            setIfChanged(psView, rx.rds.ps.trim().ifEmpty { " " })
+            rtView.setText(rx.rds.rt.trim())
         }
         // Build 45: live signal mark; every 5 s it also updates the mark in the station lists
         val mark = RadioEngine.liveMark
@@ -1124,7 +1118,7 @@ class MainActivity : Activity() {
             st == RadioEngine.State.PAUSED -> "Paused"
             else -> "Playing"
         }
-        statusView.text = when {
+        setIfChanged(statusView, when {
             Scanner.retryText.isNotEmpty() && Scanner.busy -> Scanner.retryText
             busyText.isNotEmpty() && Scanner.busy -> busyText
             Scanner.busy -> "Busy (seek/scan running)"
@@ -1135,7 +1129,7 @@ class MainActivity : Activity() {
                 (if (RadioEngine.dabTp) "  ·  TP" else "")
             else -> "FM  ·  $what  ·  " + (if (rx.stereo && rx.stereoAllowed) "Stereo" else "Mono") +
                 (if (rx.rds.tp) "  ·  TP" else "")
-        }
+        })
         // DAB picture: slideshow of the station playing, else its saved logo
         val img = when {
             dab == null -> null
@@ -1152,11 +1146,12 @@ class MainActivity : Activity() {
         val centred = img == null
         val g = if (centred) Gravity.CENTER_HORIZONTAL else Gravity.START
         textBox.gravity = if (centred) Gravity.CENTER else Gravity.TOP or Gravity.START
-        for (v in listOf(freqView, psView, rtView, statusView)) v.gravity = g
+        for (v in listOf(freqView, psView, statusView)) v.gravity = g
+        rtView.centred = centred
         textBox.setPadding(if (centred) dp(130) else 0, dp(4), dp(130), 0)
         fitText(freqView, 48f); fitText(psView, 28f); fitText(statusView, 16f)
         val rtPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 20f * textScale, resources.displayMetrics)
-        if (Math.abs(rtView.textSize - rtPx) > 0.5f) rtView.setTextSize(TypedValue.COMPLEX_UNIT_PX, rtPx)
+        rtView.setTextSizePx(rtPx)
 
         // FM / DAB switch and TA button (TA flashes during an announcement)
         val r = dp(10).toFloat()
