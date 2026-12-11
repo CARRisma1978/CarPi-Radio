@@ -2,3 +2,4 @@
 Local change: backend/dab_decoder.cpp - MP2 ScF-CRC concealment (sub-band muting) disabled, as in welle.io 2.4.
 Local change: backend/dab_decoder.cpp - MP2Decoder::ProcessFormat reports mpg123's output rate (mpg123_getformat) instead of the frame header's rate.
 Local change (11 Dec 2026): backend/fib-processor.* and radio-receiver.h - FIG 0/18 (announcement support) and FIG 0/19 (announcement switching) are stored and exposed through getAnnouncements() for DAB traffic announcements.
+Local change (11 Dec 2026): backend/radio-controller.h and decoder_adapter.cpp - ProgrammeHandlerInterface::onSubchannelFrame() is called once per CIF (24 ms) after the decoder is fed, so CarPi Radio can fill lost audio frames.

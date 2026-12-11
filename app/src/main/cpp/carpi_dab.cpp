@@ -11,6 +11,7 @@
 #include <cmath>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -280,6 +281,8 @@ public:
     }
     void store(const int16_t* d, size_t n) {
         produced += n;
+        keepReal(d, n);
+        lag -= (int64_t)(n / 2);
         pcm.putDataIntoBuffer(d, (int32_t)n);
         if (wav && wavBytes < WAV_MAX) {
             size_t bytes = std::min<int64_t>(n * 2, WAV_MAX - wavBytes) & ~(size_t)3;
@@ -294,10 +297,13 @@ public:
         pcm.FlushRingBuffer(); primed = false; produced = 0; rate = 0; frameErrors = 0; aacErrors = 0; rsErrors = 0;
         std::lock_guard<std::mutex> l(textLock); dls.clear(); mode.clear();
         pos = 0; lastL = lastR = 0;
+        resetConceal();
     }
 
     void onNewAudio(std::vector<int16_t>&& a, int sr, const std::string& m) override {
         if (rate != sr) { rate = sr; std::lock_guard<std::mutex> l(textLock); mode = m; }
+        mp2 = m.rfind("MPEG", 0) == 0;
+        if (!audioStarted) { audioStarted = true; lag = 0; histN = 0; }
         if (sr == 48000 || sr <= 0) { store(a.data(), a.size()); return; }
         // Linear interpolation to 48 kHz.
         size_t frames = a.size() / 2;
@@ -339,9 +345,90 @@ public:
     }
     void onPADLengthError(size_t, size_t) override {}
 
+    // ---- Build 47: lost-frame concealment ------------------------------------------
+    // The decoder is fed once per CIF (24 ms of air time). A frame lost to a reception
+    // error (MP2 CRC, AAC/RS failure, broken header) produced no audio, so the stream got
+    // 24 ms shorter each time; the AudioTrack's buffer drained until it ran dry (the "mini
+    // pauses", AudioTrack underruns in error bursts). Now the audio due per CIF is
+    // counted, and when it falls behind by more than the codec's normal rhythm the gap is
+    // filled: the last real 24 ms played backwards then forwards (starts exactly where the
+    // real audio stopped, so no click), fading to silence over 48 ms; the next real audio
+    // fades in over 5 ms.
+    std::atomic<int64_t> concealed{0};     // 48 kHz stereo samples inserted (log)
+    void onSubchannelFrame() override {
+        if (!audioStarted) return;
+        lag += FRAME;
+        int64_t floor = lag;
+        for (int i = 0; i < histN; i++) floor = std::min(floor, hist[i]);
+        // normal rhythm: MP2 48 kHz 1 frame per CIF, MP2 24 kHz 1 frame per 2 CIFs,
+        // DAB+ one 120 ms superframe per 5 CIFs
+        int64_t tol = mp2 ? (rate.load() < 48000 ? 2 * FRAME : FRAME) : 5 * FRAME;
+        if (lag - floor >= tol) {
+            conceal((size_t)(lag - floor));
+            lag = floor;
+        }
+        if (lag < 0) lag = 0;            // ahead (decoder burst): nothing to fill
+        hist[histPos] = lag; histPos = (histPos + 1) % HIST;
+        if (histN < HIST) histN++;
+    }
+
 private:
     double pos = 0;
     int16_t lastL = 0, lastR = 0;
+
+    static constexpr int64_t FRAME = 1152;        // 24 ms at 48 kHz
+    static constexpr int HIST = 50;               // 1.2 s of CIFs
+    static constexpr size_t FADE_OUT = 2304;      // 48 ms
+    static constexpr size_t FADE_IN = 240;        // 5 ms
+    bool audioStarted = false, mp2 = true;
+    int64_t lag = 0;                              // audio due minus audio produced (48 kHz frames)
+    int64_t hist[HIST] = {};
+    int histPos = 0, histN = 0;
+    int16_t last[FRAME * 2] = {};                 // last 24 ms of real audio (stereo)
+    size_t lastN = 0;                             // frames valid in last[]
+    size_t fadeIn = 0;                            // frames of fade-in still to apply
+
+    void resetConceal() {
+        audioStarted = false; lag = 0; histPos = histN = 0; lastN = 0; fadeIn = 0; concealed = 0;
+    }
+    // Real audio: apply any pending fade-in (in place) and remember the last 24 ms.
+    void keepReal(const int16_t* d, size_t n) {
+        size_t frames = n / 2;
+        if (fadeIn) {
+            int16_t* w = const_cast<int16_t*>(d);
+            size_t done = FADE_IN - fadeIn;
+            for (size_t i = 0; i < frames && fadeIn; i++, fadeIn--, done++) {
+                float g = (float)done / FADE_IN;
+                w[2 * i] = (int16_t)(w[2 * i] * g); w[2 * i + 1] = (int16_t)(w[2 * i + 1] * g);
+            }
+        }
+        if (frames >= (size_t)FRAME) {
+            std::memcpy(last, d + (frames - FRAME) * 2, FRAME * 4); lastN = FRAME;
+        } else {
+            size_t keep = std::min<size_t>(lastN, FRAME - frames);
+            std::memmove(last, last + (lastN - keep) * 2, keep * 4);
+            std::memcpy(last + keep * 2, d, frames * 4);
+            lastN = keep + frames;
+        }
+    }
+    void conceal(size_t frames) {
+        if (frames > 48000) frames = 48000;     // never more than 1 s at once
+        std::vector<int16_t> out(frames * 2, 0);
+        if (lastN > 0) {
+            // ping-pong through last[]: backwards from its end, then forwards, ...
+            size_t idx = lastN - 1; int dir = -1;
+            size_t n = std::min(frames, FADE_OUT);
+            for (size_t i = 0; i < n; i++) {
+                float g = 1.0f - (float)i / FADE_OUT;
+                out[2 * i] = (int16_t)(last[2 * idx] * g); out[2 * i + 1] = (int16_t)(last[2 * idx + 1] * g);
+                if (dir < 0) { if (idx == 0) dir = 1; else idx--; }
+                else { if (idx + 1 >= lastN) dir = -1; else idx++; }
+            }
+        }
+        concealed += (int64_t)out.size();
+        pcm.putDataIntoBuffer(out.data(), (int32_t)out.size());
+        fadeIn = FADE_IN;
+    }
 };
 
 // Receiver options. FFT window "Earliest Peak With Binning", coarse corrector on
@@ -717,7 +804,7 @@ JNI(jintArray, fibCounts)(JNIEnv* env, jobject) {
 // Log only: "fib 98/2 | audio 98% buf 420 ms | iq 2048 kS/s fill 35 ms drop 0" (fib = FIB CRC ok/bad since the last call)
 // audio % = decoded audio per second of wall time since the last call (100% = real time).
 JNI(jstring, audioStats)(JNIEnv* env, jobject) {
-    static int64_t lastNs = 0, lastProduced = 0, lastBytes = 0;
+    static int64_t lastNs = 0, lastProduced = 0, lastBytes = 0, lastConcealed = 0;
     static int lastFibOk = 0, lastFibBad = 0;
     int fibOk = g_ctl.fibOk, fibBad = g_ctl.fibBad;
     int dOk = fibOk - lastFibOk, dBad = fibBad - lastFibBad;
@@ -728,10 +815,10 @@ JNI(jstring, audioStats)(JNIEnv* env, jobject) {
     double secs = lastNs ? (now - lastNs) / 1e9 : 0;
     double audioPct = secs > 0 ? 100.0 * (prod - lastProduced) / (secs * 96000.0) : 0;
     double iqRate = secs > 0 ? (bytes - lastBytes) / 2 / secs / 1e3 : 0;
-    lastNs = now; lastProduced = prod; lastBytes = bytes;
+    lastNs = now; lastProduced = prod; lastBytes = bytes; lastConcealed = g_player.concealed;
     char buf[200];
-    std::snprintf(buf, sizeof buf, "fib %d/%d | audio %.0f%% buf %d ms | iq %.0f kS/s fill %d ms drop %lld",
-                  dOk, dBad, audioPct, g_player.pcm.GetRingBufferReadAvailable() / 96,
+    std::snprintf(buf, sizeof buf, "fib %d/%d | audio %.0f%% fill-in %lld ms buf %d ms | iq %.0f kS/s fill %d ms drop %lld",
+                  dOk, dBad, audioPct, (long long)(std::max<int64_t>(0, g_player.concealed - lastConcealed) / 96), g_player.pcm.GetRingBufferReadAvailable() / 96,
                   iqRate, g_input.buf.GetRingBufferReadAvailable() / 4096, (long long)g_input.dropped.load());
     return env->NewStringUTF(buf);
 }

@@ -74,6 +74,7 @@ void DecoderAdapter::addtoFrame(uint8_t *v)
 
     myInterface.onFrameErrors(frameErrorCounter);
     frameErrorCounter = 0;
+    myInterface.onSubchannelFrame();   // CarPi Radio: lost-frame concealment
 }
 
 void DecoderAdapter::FormatChange(const AUDIO_SERVICE_FORMAT& format)

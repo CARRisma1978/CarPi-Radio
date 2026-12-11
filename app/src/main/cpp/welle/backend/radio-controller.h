@@ -157,6 +157,10 @@ class ProgrammeHandlerInterface {
          * decoder.  */
         virtual void onFrameErrors(int frameErrors) = 0;
 
+        /* CarPi Radio: called once per CIF (24 ms of air time) after the
+         * audio decoder has been fed, so lost frames can be concealed. */
+        virtual void onSubchannelFrame() {}
+
         /* New audio data is available. The sampleRate and the
          * stereo indicator may change at any time.
          * mode is an information related to the audio encoding
