@@ -1,56 +1,133 @@
 # CarPi Radio
 
-FM (and later DAB/DAB+) radio app for a Raspberry Pi 4 car stereo running
-KonstaKANG LineageOS (Android), using an RTL-SDR dongle (Nooelec NESDR SMArt v5).
+FM and DAB/DAB+ radio for an Android car stereo, using a cheap RTL-SDR USB dongle.
+It was made for a Raspberry Pi 4 running LineageOS (Android) with a 1024 × 600 touch
+screen, but it should run on any 64-bit Android device with USB host support.
 
-## Status
+No separate driver app and no internet connection are needed: the dongle driver and
+the DAB decoder are built into the app.
 
-**Stage 1 – FM** (this version)
-- Talks to the dongle through the **SDR driver** app (`marto.rtl_tcp_andro`, rtl_tcp on port 1234)
-- FM stereo with 50 µs de-emphasis (UK/Europe)
-- RDS: station name (PS), RadioText, PI code
-- 6 presets (tap = tune, long-press = save), ±0.1 MHz tuning
-- Media session: play/pause/next/previous from media keys / steering-wheel controls,
-  works with the CarPiHAT ignition script's pause/resume
-- Remembers the last station and starts playing it when opened
+## Features
 
-Planned: station scan, DAB/DAB+ (welle.io engine), car-friendly layout, mixed FM/DAB presets.
+**FM (87.5–108 MHz)**
+- Stereo with 50 µs de-emphasis (UK/Europe)
+- RDS: station name, radio text, traffic programme (TP) and traffic announcements (TA)
+- Seek, fine tuning (±0.1 MHz) and a full band scan with a graph of the band
+- Noise and interference spikes are rejected by scan and seek
 
-## Building
+**DAB / DAB+ (Band III, 174–240 MHz)**
+- Scan of all 38 channels, station list grouped by multiplex
+- MP2 (DAB) and HE-AAC (DAB+) audio, scrolling text (DLS), station logos and slideshow
+- Weak stations are retried; if one can't be received, the radio goes back to the station
+  that was playing
+- Short audio drop-outs on a weak signal are filled in smoothly instead of cutting out
+- DAB traffic announcements
 
-Every push builds an APK with GitHub Actions: **Actions** tab → latest run → **Artifacts**.
-Unzip the artifact and install with:
+**Car use**
+- 12 FM presets and 12 DAB presets; long-press a preset to save it and give it a name
+- Signal meter and signal marks out of 10 for every station
+- Volume levelling: all stations, FM and DAB, at the same loudness (can be switched off)
+- Traffic announcements over other apps (e.g. Poweramp or Maps): the radio waits muted,
+  then pauses the other app, plays the announcement in a pop-up and hands the sound back
+- Steering-wheel / media keys (see below)
+- Ignition off: the station is saved and the dongle released before Android shuts down;
+  the radio carries on with the same station next time
+- Exit closes the radio completely (nothing left running in the background); Home keeps
+  it playing
+- Settings can be exported to and imported from `Download/radio.cfg` (plain text)
 
-```
-adb install -r app-debug.apk
-```
+## What you need
 
-The APK is signed with a fixed key kept in the repo (`app/carpi-debug.keystore`), so new
-builds install over old ones and keep your presets.
+| Item | Detail |
+|---|---|
+| Android | 8.0 or later, 64-bit (arm64-v8a), USB host |
+| Dongle | RTL-SDR with an RTL2832U chip and an R820T / R828D tuner (tested: Nooelec NESDR SMArt v5) |
+| Aerial | FM and DAB car aerial (DIN to SMA adapter for the Nooelec) |
+| Root | Not needed. With root (e.g. Magisk) the app can also reset a stuck dongle and allow the traffic pop-up by itself |
+
+Tested on a Raspberry Pi 4 with KonstaKANG LineageOS 24 (Android 17).
+
+## Installing
+
+1. Open the **Actions** tab of this repository, pick the latest successful run and download
+   the artifact under **Artifacts** (you need to be signed in to GitHub).
+2. Unzip it and copy `app-debug.apk` to the device (USB stick, network share, …).
+3. Open the APK with a file manager and allow installing from that app when Android asks.
+4. Plug the dongle in and open CarPi Radio. Allow the USB device; tick **"Always open"**
+   so you are not asked again (plugging the dongle in then starts the radio).
+
+New builds install over old ones and keep your presets and settings. Press **Exit** in
+the radio before installing a new build.
+
+## Using it
+
+| Control | What it does |
+|---|---|
+| FM / DAB | Switch band (DAB plays the last DAB station) |
+| TA | Traffic announcements on / off |
+| Presets | Tap = play, long-press = save the station playing (with a name) |
+| Tune | FM: scan, seek, ±0.1 MHz. DAB: scan, previous / next station, previous / next multiplex |
+| List | Station list from the last scan (tap to play) |
+| Options | Background colour, full screen, force mono, volume levelling, detailed log, export / import settings, ⓘ About |
+| Exit | Radio off, dongle released, app closed |
+
+Run **Scan DAB** once before using DAB.
+
+### Steering-wheel and media keys
+
+| Key | FM | DAB |
+|---|---|---|
+| Next / Previous | Next / previous preset | Next / previous DAB preset |
+| Fast forward / Rewind | Seek up / down | Next / previous station in the DAB list |
+| Play/Pause | Pause / play | Pause / play |
+| Record | Switch to DAB | Switch to FM |
+
+A USB keyboard-style controller (e.g. an RP2040 reading the steering-wheel resistor ladder)
+can send these as standard media keys; a long press can send Fast forward / Rewind / Record.
 
 ## Logs
 
+The app logs to Android's logcat with the tag `CarPiRadio`: one summary line every 30 s
+(station, signal mark, errors, levelling, CPU). Options › **Detailed log** adds a status line
+every 5 s and the scan and seek details, for fault-finding. To save the log from a computer:
+
 ```
-adb logcat -s CarPiRadio
+adb logcat -d -s CarPiRadio AndroidRuntime > radio_log.txt
 ```
-A status line is written every 5 seconds (frequency, signal, pilot, stereo, RDS blocks, CPU load).
+
+## Building from source
+
+Every push builds an APK with GitHub Actions (`.github/workflows/build.yml`). To build
+locally you need JDK 17, the Android SDK (34), NDK 26.1.10909125 and CMake 3.22.1:
+
+```
+gradle assembleDebug
+```
+
+| Part | Where |
+|---|---|
+| App (Kotlin, no AndroidX) | `app/src/main/java/io/github/carrisma1978/carpiradio` |
+| FM receiver and RDS decoder | `…/dsp` |
+| DAB decoder (welle.io backend) + JNI bridge | `app/src/main/cpp/welle`, `app/src/main/cpp/carpi_dab.cpp` |
+| Built-in dongle driver (librtlsdr + libusb) + JNI bridge | `app/src/main/cpp/rtlsdr`, `app/src/main/cpp/carpi_usb.cpp` |
+
+The APK is signed with a fixed key kept in the repository (`app/carpi-debug.keystore`),
+so every build installs over the previous one.
 
 ## Licence
 
-GPL-3.0 (DAB support will use code from welle.io, which is GPL).
+CarPi Radio is free software under the **GNU General Public License v3.0** (see `LICENSE`).
+It comes with ABSOLUTELY NO WARRANTY.
 
-## Stage 2 (v0.2) - scan, seek, traffic, options
-- **Seek ◀◀ / ▶▶**: jumps to the next station (wideband FFT check, confirmed from a second window to ignore dongle mirror images).
-- **Scan**: full band 87.5-108 MHz. Pass 1 measures every 100 kHz channel (graph fills in), pass 2 checks each peak for stereo pilot, RDS name and TP. Asks before replacing existing presets.
-- **List**: graph + station list from the last scan; tap to tune.
-- **12 presets** on two pages (Page button). Long-press to save.
-- **TA**: when another app takes the audio and the station has TP, the radio mutes but keeps listening (RDS only). A traffic announcement pauses the other app, plays, then hands the audio back.
-- **Options**: background transparency (wallpaper), TA on/off, force mono, export/import `Download/radio.cfg` (plain text).
-- **Back / Exit** = radio off and the SDR driver released. **Home** = keeps playing (toast).
+## Third-party code (thank you)
 
-## Third-party code
+| Code | Licence | Used for |
+|---|---|---|
+| [welle.io](https://github.com/AlbrechtL/welle.io) backend (commit in `WELLE_COMMIT.txt`, local changes listed there) | GPL-2.0-or-later | DAB / DAB+ decoding |
+| faad2 | GPL-2.0-or-later | DAB+ AAC audio |
+| mpg123 | LGPL-2.1 | DAB MP2 audio |
+| KISS FFT | BSD-3-Clause | FFT |
+| FEC library by Phil Karn | LGPL-2.1 | Reed-Solomon error correction |
+| librtlsdr and libusb, Android versions from [rtl_tcp_andro](https://github.com/martinmarinov/rtl_tcp_andro-) by Martin Marinov (commit in `cpp/rtlsdr/SOURCE.txt`) | GPL-2.0-or-later / LGPL-2.1-or-later | Built-in dongle driver |
 
-DAB/DAB+ decoding uses the backend of [welle.io](https://github.com/AlbrechtL/welle.io)
-(GPL-2.0-or-later), copied into `app/src/main/cpp/welle` (commit in `WELLE_COMMIT.txt`),
-with its bundled libraries: faad2 (GPL-2.0-or-later), mpg123 (LGPL-2.1), KISS FFT (BSD)
-and Phil Karn's FEC library (LGPL). Their licence files are kept alongside the code.
+Their licence files are kept alongside the code.
