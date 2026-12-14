@@ -832,6 +832,8 @@ class MainActivity : Activity() {
      * Car layout (chosen 11 Dec, option A revised): station info in the top area
      * (DAB: logo left, text right; FM or no logo: text centred), FM / DAB switch and TA
      * button top right, 12 presets in two rows, then Tune / List / Options / Exit.
+     * Build 67: meter on the left, power (Exit) button top right, radio text on its own
+     * full-width line, bottom row Tune / List / Options with icons.
      */
     private fun buildUi(): View {
         root = LinearLayout(this).apply {
@@ -851,17 +853,23 @@ class MainActivity : Activity() {
             scaleType = ImageView.ScaleType.FIT_CENTER
             visibility = View.GONE
         }
+        // Build 67: name, ensemble / PS and status evenly spaced (equal spacers between and
+        // around them); the radio text / DLS has its own full-width line underneath.
+        fun spacer() = View(this).apply { layoutParams = LinearLayout.LayoutParams(1, 0, 1f) }
         textBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            addView(spacer())
             addView(freqView)
-            addView(psView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
-            addView(rtView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
-            addView(statusView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+            addView(spacer())
+            addView(psView)
+            addView(spacer())
+            addView(statusView)
+            addView(spacer())
         }
         val info = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(imageView, LinearLayout.LayoutParams(dp(360), dp(270)).apply {
-                setMargins(dp(8), dp(8), dp(20), dp(8))
+                setMargins(0, 0, dp(20), 0); gravity = Gravity.CENTER_VERTICAL
             })
             addView(textBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
         }
@@ -874,28 +882,45 @@ class MainActivity : Activity() {
             if (presets.taEnabled) ensureOverlay(true)
             refresh()
         }
+        // Build 67: power button (= Exit) above FM / DAB, spaced like the TA button
+        val powerButton = ImageView(this).apply {
+            setImageResource(R.drawable.ic_power)
+            scaleType = ImageView.ScaleType.CENTER
+            background = GradientDrawable().apply { setColor(BTN); cornerRadius = dp(10).toFloat() }
+            contentDescription = "Exit"
+            setOnClickListener { exitRadio() }
+        }
         val buttons = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(fmButton, LinearLayout.LayoutParams(dp(74), dp(50)))
+            addView(powerButton, LinearLayout.LayoutParams(dp(74), dp(50)))
+            addView(fmButton, LinearLayout.LayoutParams(dp(74), dp(50)).apply { topMargin = dp(50) })
             addView(dabButton, LinearLayout.LayoutParams(dp(74), dp(50)))
             addView(taButton, LinearLayout.LayoutParams(dp(74), dp(50)).apply { topMargin = dp(50) })
         }
-        // Vertical signal meter left of the FM / DAB / TA buttons (number underneath)
-        val side = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(meter, LinearLayout.LayoutParams(dp(30), dp(224)).apply { rightMargin = dp(10) })
-            addView(buttons)
-        }
-        val top = android.widget.FrameLayout(this).apply {
-            addView(info, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-            addView(side, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        // Build 67: signal meter down the left edge (number underneath), from the top to
+        // just above the radio text; buttons top right; radio text full width at the bottom.
+        val upper = android.widget.FrameLayout(this).apply {
+            addView(meter, android.widget.FrameLayout.LayoutParams(dp(30), ViewGroup.LayoutParams.MATCH_PARENT,
+                Gravity.START).apply { setMargins(0, dp(4), 0, dp(4)) })
+            addView(info, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                .apply { leftMargin = dp(44) })
+            addView(buttons, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP or Gravity.END).apply { setMargins(0, dp(4), dp(4), 0) })
+        }
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(upper, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            addView(rtView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { setMargins(dp(8), dp(4), dp(8), dp(6)) })
         }
         root.addView(top, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
             .apply { setMargins(dp(8), 0, dp(8), 0) })
         // Scale the text and the logo to the top area (it grows in full screen).
         top.addOnLayoutChangeListener { _, _, t, _, b, _, ot, _, ob ->
             if (b - t != ob - ot && b > t) main.post { topAreaChanged(b - t) }
+        }
+        upper.addOnLayoutChangeListener { _, _, t, _, b, _, ot, _, ob ->
+            if (b - t != ob - ot && b > t) main.post { logoAreaChanged(b - t) }
         }
 
         // Build 65: presets and the bottom row form one grid: no gaps, square buttons,
@@ -910,7 +935,7 @@ class MainActivity : Activity() {
             grid.addView(this, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(height))
                 .apply { if (r > 0) topMargin = dp(3) })
         }
-        fun gridCell(row: LinearLayout, b: Button) {
+        fun gridCell(row: LinearLayout, b: View) {
             b.background = ColorDrawable(BTN)
             b.stateListAnimator = null                   // no shadow over the divider lines
             b.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
@@ -934,26 +959,42 @@ class MainActivity : Activity() {
             }
         }
 
+        // Build 67: Exit moved to the power button; 3 buttons, icon left of the label
         val bottom = gridRow(2, 46)
         listOf(
-            button("Tune") { showTune(RadioEngine.dabStation != null || dabTuning != null) },
-            button("List") { if (RadioEngine.dabStation != null || dabTuning != null) showDab() else showStationList() },
-            button("Options") { showOptions() },
-            button("Exit") { exitRadio() },
-        ).forEach { it.setPadding(0, 0, 0, 0); gridCell(bottom, it) }
+            iconCell(R.drawable.ic_tune, "Tune") { showTune(RadioEngine.dabStation != null || dabTuning != null) },
+            iconCell(R.drawable.ic_list, "List") { if (RadioEngine.dabStation != null || dabTuning != null) showDab() else showStationList() },
+            iconCell(R.drawable.ic_options, "Options") { showOptions() },
+        ).forEach { gridCell(bottom, it) }
         root.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             .apply { topMargin = dp(4) })
         refresh()
         return root
     }
 
-    private fun topAreaChanged(h: Int) {
-        textScale = (h / dp(262).toFloat()).coerceIn(0.8f, 2f)
+    /** Bottom-row button: icon left of the label, both centred (build 67). */
+    private fun iconCell(icon: Int, text: String, onClick: () -> Unit) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER
+        isClickable = true
+        contentDescription = text
+        addView(ImageView(this@MainActivity).apply { setImageResource(icon) },
+            LinearLayout.LayoutParams(dp(26), dp(26)).apply { rightMargin = dp(12) })
+        addView(label(20f, Color.WHITE).apply { this.text = text })
+        setOnClickListener { onClick() }
+    }
+
+    /** Logo size from the space above the radio text line. */
+    private fun logoAreaChanged(h: Int) {
         val lh = h - dp(16)
         val lw = minOf(lh * 4 / 3, dp(360))
         imageView.layoutParams = (imageView.layoutParams as LinearLayout.LayoutParams).apply {
             width = lw; height = lw * 3 / 4
         }
+    }
+
+    private fun topAreaChanged(h: Int) {
+        textScale = (h / dp(262).toFloat()).coerceIn(0.8f, 2f)
         Log.i(RadioEngine.TAG, "screen: top area ${h * 160 / resources.displayMetrics.densityDpi} dp, text scale %.2f".format(textScale))
         refresh()
     }
@@ -1266,10 +1307,11 @@ class MainActivity : Activity() {
         // With a picture: text top left beside it. FM or no picture: all text centred.
         val centred = img == null
         val g = if (centred) Gravity.CENTER_HORIZONTAL else Gravity.START
-        textBox.gravity = if (centred) Gravity.CENTER else Gravity.TOP or Gravity.START
+        textBox.gravity = if (centred) Gravity.CENTER_HORIZONTAL else Gravity.START
         for (v in listOf(freqView, psView, statusView)) v.gravity = g
         rtView.centred = centred
-        textBox.setPadding(if (centred) dp(130) else 0, dp(4), dp(130), 0)
+        // FM / no picture: text centred on the screen (meter left, buttons right)
+        textBox.setPadding(if (centred) dp(56) else 0, 0, if (centred) dp(100) else dp(92), 0)
         fitText(freqView, 48f); fitText(psView, 28f); fitText(statusView, 16f)
         val rtPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 20f * textScale, resources.displayMetrics)
         rtView.setTextSizePx(rtPx)
