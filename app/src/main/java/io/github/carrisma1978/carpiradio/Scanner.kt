@@ -80,6 +80,26 @@ object Scanner {
 
     fun cancel() { cancelled = true; if (DabNative.loaded) DabNative.cancel() }
 
+    /** A DAB station is being started (or tried again): another choice may interrupt it. */
+    @Volatile var dabStarting = false; private set
+    /** Set by [interruptDabPlay]: the cancelled start leaves the radio in DAB mode for the next one. */
+    @Volatile private var handover = false
+
+    /**
+     * Build 66: a preset / list / steering-wheel choice made while a DAB station is still
+     * starting (e.g. weak: "trying again 2 of 3") cancels that start. [then] runs on a
+     * background thread once it has stopped (≤ ~3 s). Returns false if nothing to interrupt.
+     */
+    fun interruptDabPlay(then: () -> Unit): Boolean {
+        val t = thread
+        if (!busy || !dabStarting || t == null) return false
+        Log.i(TAG, "dab play interrupted by another choice")
+        handover = true
+        cancel()
+        Thread({ t.join(6000); then() }, "CarPiRadio-interrupt").start()
+        return true
+    }
+
     // ------------------------------------------------------------------ full scan
 
     /**
@@ -260,7 +280,7 @@ object Scanner {
 
     fun dabPlay(st: DabStation, onDone: (String?) -> Unit) {
         if (busy || !RadioEngine.isRunning || !DabNative.loaded) return
-        busy = true; cancelled = false
+        busy = true; cancelled = false; handover = false; dabStarting = true
         thread = Thread({
             var err: String? = "cancelled"
             var wentBack = false
@@ -295,6 +315,7 @@ object Scanner {
                             if (attempt > 1) " [try $attempt]" else "")
                         if (err == null || cancelled) break
                     }
+                    if (err != null && cancelled) err = "cancelled"
                     // Build 46: a DAB station that can't be found no longer drops the radio
                     // to FM when another DAB station was playing: go back to that one.
                     if (err != null && !cancelled && from != null && from != st) {
@@ -318,8 +339,11 @@ object Scanner {
             } finally {
                 RadioEngine.spectrumSink = null
                 retryText = ""
+                dabStarting = false
                 busy = false
-                if (err != null && !wentBack) {
+                // Interrupted by another choice after the hand-over: stay in DAB mode, the
+                // next start follows (switchDab). Before it: back to FM as usual.
+                if (err != null && !wentBack && !(handover && RadioEngine.dabStation != null)) {
                     if (RadioEngine.dabStation != null) RadioEngine.leaveDab()
                     else if (RadioEngine.isRunning) {         // failed before the hand-over
                         RadioEngine.setSampleRate(FmReceiver.IN_RATE)

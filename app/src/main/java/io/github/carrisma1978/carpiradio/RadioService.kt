@@ -219,6 +219,7 @@ class RadioService : Service() {
     }
 
     private fun step(dir: Int) {
+        if (Scanner.dabStarting && Scanner.interruptDabPlay { main.post { step(dir) } }) return
         if (Scanner.busy) return
         val dab = RadioEngine.dabStation
         if (dab != null) {                       // DAB: next / previous DAB preset
@@ -239,6 +240,7 @@ class RadioService : Service() {
 
     /** Steering wheel Ch+/Ch- held: FM = seek, DAB = next / previous station in the DAB list. */
     private fun seek(dir: Int) {
+        if (Scanner.dabStarting && Scanner.interruptDabPlay { main.post { seek(dir) } }) return
         if (Scanner.busy || !RadioEngine.isRunning) return
         val dab = RadioEngine.dabStation
         if (dab != null) {

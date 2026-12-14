@@ -302,6 +302,13 @@ class MainActivity : Activity() {
             refresh()
             return
         }
+        // Build 66: a new choice interrupts a DAB station that is still starting (weak signal).
+        if (Scanner.dabStarting) {
+            busyText = "Tuning DAB: ${st.name}…"
+            dabTuning = st
+            refresh()
+            if (Scanner.interruptDabPlay { main.post { if (dabTuning == st) playDab(st) } }) return
+        }
         if (!needRadio()) return
         if (Scanner.busy) { Toast.makeText(this, "Busy: still tuning", Toast.LENGTH_SHORT).show(); return }
         busyText = "Tuning DAB: ${st.name}…"
@@ -310,6 +317,7 @@ class MainActivity : Activity() {
         Scanner.dabPlay(st) { err ->
             if (err == null) presets.lastDab = st
             main.post {
+                if (dabTuning != st) return@post       // another station was chosen meanwhile
                 busyText = ""
                 dabTuning = null
                 if (err != null) Scanner.dabFailText(st, err)?.let { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
@@ -828,7 +836,7 @@ class MainActivity : Activity() {
     private fun buildUi(): View {
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+            setPadding(0, dp(8), 0, 0)      // build 66: the button grid reaches the sides and bottom
         }
         // Same text sizes on FM and DAB; one line each so it fits above the presets
         // even with the taskbar showing (build 51 test: 96 sp FM text ran under the presets).
@@ -883,7 +891,8 @@ class MainActivity : Activity() {
             addView(side, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP or Gravity.END).apply { setMargins(0, dp(4), dp(4), 0) })
         }
-        root.addView(top, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(top, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            .apply { setMargins(dp(8), 0, dp(8), 0) })
         // Scale the text and the logo to the top area (it grows in full screen).
         top.addOnLayoutChangeListener { _, _, t, _, b, _, ot, _, ob ->
             if (b - t != ob - ot && b > t) main.post { topAreaChanged(b - t) }
@@ -969,7 +978,7 @@ class MainActivity : Activity() {
         if (RadioEngine.dabStation != null || dabTuning != null) {
             val st = presets.dab(i)
             Log.i(RadioEngine.TAG, "dab preset ${i + 1} tapped: ${st?.name ?: "empty"}")
-            if (st != null) { if (!Scanner.busy) playDab(st) }
+            if (st != null) { if (!Scanner.busy || Scanner.dabStarting) playDab(st) }
             else Toast.makeText(this, "Long-press to save the current DAB station here", Toast.LENGTH_SHORT).show()
             return
         }
@@ -1091,6 +1100,7 @@ class MainActivity : Activity() {
     // ---------------------------------------------------------------- FM / DAB switch
 
     private fun chooseFm() {
+        if (Scanner.dabStarting && Scanner.interruptDabPlay { main.post { dabTuning = null; busyText = ""; chooseFm() } }) return
         if (Scanner.busy) { Toast.makeText(this, "Busy: still tuning", Toast.LENGTH_SHORT).show(); return }
         Log.i(RadioEngine.TAG, "FM button")
         presets.lastDab = null; resumeDab = false
@@ -1169,7 +1179,7 @@ class MainActivity : Activity() {
 
     /** Next / previous DAB station in the saved list, or the first station of the next multiplex. */
     private fun stepDab(dir: Int, multiplex: Boolean) {
-        if (Scanner.busy) { Toast.makeText(this, "Busy: still tuning", Toast.LENGTH_SHORT).show(); return }
+        if (Scanner.busy && !Scanner.dabStarting) { Toast.makeText(this, "Busy: still tuning", Toast.LENGTH_SHORT).show(); return }
         val list = presets.dabStations
         if (list.isEmpty()) { Toast.makeText(this, "No DAB stations yet: tap Scan DAB", Toast.LENGTH_SHORT).show(); return }
         val cur = dabTuning ?: RadioEngine.dabStation
