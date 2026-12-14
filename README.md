@@ -32,8 +32,8 @@ the DAB decoder are built into the app.
 - Steering-wheel / media keys (see below)
 - Ignition off: the station is saved and the dongle released before Android shuts down;
   the radio carries on with the same station next time
-- Exit closes the radio completely (nothing left running in the background); Home keeps
-  it playing
+- The power button closes the radio completely (nothing left running in the background);
+  Home keeps it playing
 - Settings can be exported to and imported from `Download/radio.cfg` (plain text)
 
 ## What you need
@@ -56,20 +56,27 @@ Tested on a Raspberry Pi 4 with KonstaKANG LineageOS 24 (Android 17).
 4. Plug the dongle in and open CarPi Radio. Allow the USB device; tick **"Always open"**
    so you are not asked again (plugging the dongle in then starts the radio).
 
-New builds install over old ones and keep your presets and settings. Press **Exit** in
-the radio before installing a new build.
+New builds install over old ones and keep your presets and settings. Press the **power
+button** in the radio before installing a new build.
 
 ## Using it
 
-| Control | What it does |
-|---|---|
-| FM / DAB | Switch band (DAB plays the last DAB station) |
-| TA | Traffic announcements on / off |
-| Presets | Tap = play, long-press = save the station playing (with a name) |
-| Tune | FM: scan, seek, ±0.1 MHz. DAB: scan, previous / next station, previous / next multiplex |
-| List | Station list from the last scan (tap to play) |
-| Options | Background colour, full screen, force mono, volume levelling, detailed log, export / import settings, ⓘ About |
-| Exit | Radio off, dongle released, app closed |
+The screen shows the station (DAB: with its logo), the signal meter on the left and the
+radio text / DLS along the bottom (centred, or scrolling when it is too long), with the
+12 presets underneath.
+
+| Control | Where | What it does |
+|---|---|---|
+| ⚙ Options | Top left | Background colour, full screen, force mono, volume levelling, detailed log, export / import settings, ⓘ About |
+| ⏻ Power | Top right | Radio off, dongle released, app closed |
+| FM / DAB | Right | Switch band (DAB plays the last DAB station) |
+| TA | Right | Traffic announcements on / off |
+| Tune (dial) | Right | FM: scan, seek, ±0.1 MHz. DAB: scan, previous / next station, previous / next multiplex |
+| List | Right | Station list from the last scan (tap to play) |
+| Presets | Bottom | Tap = play, long-press = save the station playing (with a name) |
+
+While a weak DAB station is still being tried, any other choice (a preset, FM, the list,
+a steering-wheel key) cancels it straight away.
 
 Run **Scan DAB** once before using DAB.
 
