@@ -7,6 +7,10 @@ screen, but it should run on any 64-bit Android device with USB host support.
 No separate driver app and no internet connection are needed: the dongle driver and
 the DAB decoder are built into the app.
 
+| FM | DAB |
+|---|---|
+| ![FM: 102.7 MHz Heart with RDS radio text](screenshots/fm.png) | ![DAB+: Gold Radio London with its station logo](screenshots/dab.png) |
+
 ## Features
 
 **FM (87.5–108 MHz)**
