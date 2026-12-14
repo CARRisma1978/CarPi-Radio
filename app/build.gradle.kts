@@ -17,10 +17,11 @@ android {
         applicationId = "io.github.carrisma1978.carpiradio"
         minSdk = 26
         targetSdk = 34
-        // CI builds use 100 + run number so they always install over local builds (versionCode 2).
-        versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toInt()?.plus(100) ?: 2
+        // CI builds use 100 + build number so they always install over local builds (versionCode 2).
+        // BUILD_NUMBER is set by the workflow (run number + 68, as the repo was recreated after build 68).
+        versionCode = System.getenv("BUILD_NUMBER")?.toInt()?.plus(100) ?: 2
         // Version 1.0 + build number, e.g. build 52 -> "1.052"
-        versionName = "1.0" + (System.getenv("GITHUB_RUN_NUMBER") ?: "0")
+        versionName = "1.0" + (System.getenv("BUILD_NUMBER") ?: "0")
         buildConfigField("String", "BUILD_DATE", "\"$buildDate\"")
 
         // DAB decoder (welle.io, C++). The Pi 4 runs 64-bit Android only.
