@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- CarPi Radio icon (drawn for this app) -->
+<!-- CarPi Radio icon (drawn for this app): tuning dial with an amber needle -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
-    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="2" android:strokeLineCap="round" android:fillColor="#00000000" android:pathData="M4,6 H13 M17,6 H20 M4,12 H7 M11,12 H20 M4,18 H15 M19,18 H20"/>
-    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="2" android:strokeLineCap="round" android:fillColor="#00000000" android:pathData="M13,6 A2,2 0 1,0 17,6 A2,2 0 1,0 13,6 M7,12 A2,2 0 1,0 11,12 A2,2 0 1,0 7,12 M15,18 A2,2 0 1,0 19,18 A2,2 0 1,0 15,18"/>
+    <path android:strokeColor="#FFFFFFFF" android:strokeLineCap="round" android:fillColor="#00000000" android:strokeWidth="2" android:pathData="M1.50,17.00 A10.5,10.5 0 0,1 22.50,17.00"/>
+    <path android:strokeColor="#FFFFFFFF" android:strokeLineCap="round" android:fillColor="#00000000" android:strokeWidth="1.6" android:pathData="M2.50,17.00 L5.00,17.00 M3.77,12.25 L5.94,13.50 M7.25,8.77 L8.50,10.94 M12.00,7.50 L12.00,10.00 M16.75,8.77 L15.50,10.94 M20.23,12.25 L18.06,13.50 M21.50,17.00 L19.00,17.00"/>
+    <path android:strokeColor="#FFFFC400" android:strokeLineCap="round" android:fillColor="#00000000" android:strokeWidth="2.2" android:pathData="M12,17 L6.55,9.22"/>
+    <path android:fillColor="#FFFFFFFF" android:pathData="M10.2,17 A1.8,1.8 0 1,0 13.8,17 A1.8,1.8 0 1,0 10.2,17"/>
 </vector>

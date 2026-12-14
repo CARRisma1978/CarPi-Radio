@@ -833,7 +833,8 @@ class MainActivity : Activity() {
      * (DAB: logo left, text right; FM or no logo: text centred), FM / DAB switch and TA
      * button top right, 12 presets in two rows, then Tune / List / Options / Exit.
      * Build 67: meter on the left, power (Exit) button top right, radio text on its own
-     * full-width line, bottom row Tune / List / Options with icons.
+     * full-width line. Build 68: no bottom row; Options = gear top left, right column
+     * power / FM / DAB / TA / Tune / List as separate buttons.
      */
     private fun buildUi(): View {
         root = LinearLayout(this).apply {
@@ -882,26 +883,26 @@ class MainActivity : Activity() {
             if (presets.taEnabled) ensureOverlay(true)
             refresh()
         }
-        // Build 67: power button (= Exit) above FM / DAB, spaced like the TA button
-        val powerButton = ImageView(this).apply {
-            setImageResource(R.drawable.ic_power)
-            scaleType = ImageView.ScaleType.CENTER
-            background = GradientDrawable().apply { setColor(BTN); cornerRadius = dp(10).toFloat() }
-            contentDescription = "Exit"
-            setOnClickListener { exitRadio() }
-        }
+        // Build 68: right column of separate 74 x 50 dp buttons, 16 dp apart:
+        // power (= Exit), FM, DAB, TA, Tune, List. Options is the gear top left.
         val buttons = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(powerButton, LinearLayout.LayoutParams(dp(74), dp(50)))
-            addView(fmButton, LinearLayout.LayoutParams(dp(74), dp(50)).apply { topMargin = dp(50) })
-            addView(dabButton, LinearLayout.LayoutParams(dp(74), dp(50)))
-            addView(taButton, LinearLayout.LayoutParams(dp(74), dp(50)).apply { topMargin = dp(50) })
+            listOf(
+                iconButton(R.drawable.ic_power, "Exit") { exitRadio() },
+                fmButton, dabButton, taButton,
+                iconButton(R.drawable.ic_tune, "Tune") { showTune(RadioEngine.dabStation != null || dabTuning != null) },
+                iconButton(R.drawable.ic_list, "List") { if (RadioEngine.dabStation != null || dabTuning != null) showDab() else showStationList() },
+            ).forEachIndexed { i, v ->
+                addView(v, LinearLayout.LayoutParams(dp(74), dp(50)).apply { if (i > 0) topMargin = dp(16) })
+            }
         }
-        // Build 67: signal meter down the left edge (number underneath), from the top to
-        // just above the radio text; buttons top right; radio text full width at the bottom.
+        // Signal meter down the left edge (number underneath), from below the Options
+        // button to just above the radio text; radio text full width at the bottom.
         val upper = android.widget.FrameLayout(this).apply {
+            addView(iconButton(R.drawable.ic_options, "Options") { showOptions() },
+                android.widget.FrameLayout.LayoutParams(dp(74), dp(50), Gravity.TOP or Gravity.START).apply { topMargin = dp(4) })
             addView(meter, android.widget.FrameLayout.LayoutParams(dp(30), ViewGroup.LayoutParams.MATCH_PARENT,
-                Gravity.START).apply { setMargins(0, dp(4), 0, dp(4)) })
+                Gravity.START).apply { setMargins(0, dp(70), 0, dp(4)) })
             addView(info, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                 .apply { leftMargin = dp(44) })
             addView(buttons, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -923,7 +924,7 @@ class MainActivity : Activity() {
             if (b - t != ob - ot && b > t) main.post { logoAreaChanged(b - t) }
         }
 
-        // Build 65: presets and the bottom row form one grid: no gaps, square buttons,
+        // Build 65: the presets form one grid: no gaps, square buttons,
         // 3 dp dividers in 25% grey (the grid's background showing between the buttons).
         val grid = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -959,34 +960,24 @@ class MainActivity : Activity() {
             }
         }
 
-        // Build 67: Exit moved to the power button; 3 buttons, icon left of the label
-        val bottom = gridRow(2, 46)
-        listOf(
-            iconCell(R.drawable.ic_tune, "Tune") { showTune(RadioEngine.dabStation != null || dabTuning != null) },
-            iconCell(R.drawable.ic_list, "List") { if (RadioEngine.dabStation != null || dabTuning != null) showDab() else showStationList() },
-            iconCell(R.drawable.ic_options, "Options") { showOptions() },
-        ).forEach { gridCell(bottom, it) }
         root.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             .apply { topMargin = dp(4) })
         refresh()
         return root
     }
 
-    /** Bottom-row button: icon left of the label, both centred (build 67). */
-    private fun iconCell(icon: Int, text: String, onClick: () -> Unit) = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER
-        isClickable = true
-        contentDescription = text
-        addView(ImageView(this@MainActivity).apply { setImageResource(icon) },
-            LinearLayout.LayoutParams(dp(26), dp(26)).apply { rightMargin = dp(12) })
-        addView(label(20f, Color.WHITE).apply { this.text = text })
+    /** Icon-only button, same shape as FM / DAB / TA (build 68). */
+    private fun iconButton(icon: Int, name: String, onClick: () -> Unit) = ImageView(this).apply {
+        setImageResource(icon)
+        scaleType = ImageView.ScaleType.CENTER
+        background = GradientDrawable().apply { setColor(BTN); cornerRadius = dp(10).toFloat() }
+        contentDescription = name
         setOnClickListener { onClick() }
     }
 
     /** Logo size from the space above the radio text line. */
     private fun logoAreaChanged(h: Int) {
-        val lh = h - dp(16)
+        val lh = h - 2 * dp(62)          // centred, so it stays clear of the Options button
         val lw = minOf(lh * 4 / 3, dp(360))
         imageView.layoutParams = (imageView.layoutParams as LinearLayout.LayoutParams).apply {
             width = lw; height = lw * 3 / 4
@@ -1309,7 +1300,7 @@ class MainActivity : Activity() {
         val g = if (centred) Gravity.CENTER_HORIZONTAL else Gravity.START
         textBox.gravity = if (centred) Gravity.CENTER_HORIZONTAL else Gravity.START
         for (v in listOf(freqView, psView, statusView)) v.gravity = g
-        rtView.centred = centred
+        rtView.centred = true            // build 68: centred when it fits, else left + scrolling
         // FM / no picture: text centred on the screen (meter left, buttons right)
         textBox.setPadding(if (centred) dp(56) else 0, 0, if (centred) dp(100) else dp(92), 0)
         fitText(freqView, 48f); fitText(psView, 28f); fitText(statusView, 16f)
@@ -1318,8 +1309,8 @@ class MainActivity : Activity() {
 
         // FM / DAB switch and TA button (TA flashes during an announcement)
         val r = dp(10).toFloat()
-        styleSide(fmButton, dab == null, floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f))
-        styleSide(dabButton, dab != null, floatArrayOf(0f, 0f, 0f, 0f, r, r, r, r))
+        styleSide(fmButton, dab == null, floatArrayOf(r, r, r, r, r, r, r, r))
+        styleSide(dabButton, dab != null, floatArrayOf(r, r, r, r, r, r, r, r))
         val taLit = presets.taEnabled && (!RadioEngine.taActive || (System.currentTimeMillis() / 500) % 2 == 0L)
         styleSide(taButton, taLit, floatArrayOf(r, r, r, r, r, r, r, r))
         main.removeCallbacks(flash)
