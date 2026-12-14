@@ -69,6 +69,8 @@ class MainActivity : Activity() {
     private var textScale = 1f
     private var lastMarkSave = 0L
     private lateinit var textBox: LinearLayout
+    private lateinit var sideColumn: LinearLayout
+    private lateinit var optionsButton: View
     private lateinit var fmButton: TextView
     private lateinit var dabButton: TextView
     private lateinit var taButton: TextView
@@ -885,7 +887,7 @@ class MainActivity : Activity() {
         }
         // Build 68: right column of separate 74 x 50 dp buttons, 16 dp apart:
         // power (= Exit), FM, DAB, TA, Tune, List. Options is the gear top left.
-        val buttons = LinearLayout(this).apply {
+        val buttons = LinearLayout(this).also { sideColumn = it }.apply {
             orientation = LinearLayout.VERTICAL
             listOf(
                 iconButton(R.drawable.ic_power, "Exit") { exitRadio() },
@@ -899,7 +901,8 @@ class MainActivity : Activity() {
         // Signal meter down the left edge (number underneath), from below the Options
         // button to just above the radio text; radio text full width at the bottom.
         val upper = android.widget.FrameLayout(this).apply {
-            addView(iconButton(R.drawable.ic_options, "Options") { showOptions() },
+            optionsButton = iconButton(R.drawable.ic_options, "Options") { showOptions() }
+            addView(optionsButton,
                 android.widget.FrameLayout.LayoutParams(dp(74), dp(50), Gravity.TOP or Gravity.START).apply { topMargin = dp(4) })
             addView(meter, android.widget.FrameLayout.LayoutParams(dp(30), ViewGroup.LayoutParams.MATCH_PARENT,
                 Gravity.START).apply { setMargins(0, dp(70), 0, dp(4)) })
@@ -977,7 +980,20 @@ class MainActivity : Activity() {
 
     /** Logo size from the space above the radio text line. */
     private fun logoAreaChanged(h: Int) {
-        val lh = h - 2 * dp(62)          // centred, so it stays clear of the Options button
+        // Build 70: the 6 side buttons shrink to fit when the status bar and taskbar
+        // show (not full screen): 50 dp high with 16 dp gaps at most, 8 dp gaps at least.
+        val room = h - dp(4)
+        val bh = minOf(dp(50), (room - 5 * dp(8)) / 6)
+        val gap = minOf(dp(16), (room - 6 * bh) / 5)
+        for (i in 0 until sideColumn.childCount) {
+            sideColumn.getChildAt(i).layoutParams = (sideColumn.getChildAt(i).layoutParams as LinearLayout.LayoutParams)
+                .apply { height = bh; if (i > 0) topMargin = gap }
+        }
+        optionsButton.layoutParams = optionsButton.layoutParams.apply { height = bh }
+        meter.layoutParams = (meter.layoutParams as android.widget.FrameLayout.LayoutParams)
+            .apply { topMargin = dp(4) + bh + gap }
+        Log.i(RadioEngine.TAG, "screen: side buttons %d dp, gaps %d dp".format(bh * 160 / resources.displayMetrics.densityDpi, gap * 160 / resources.displayMetrics.densityDpi))
+        val lh = h - 2 * (dp(4) + bh + dp(8))   // centred, so it stays clear of the Options button
         val lw = minOf(lh * 4 / 3, dp(360))
         imageView.layoutParams = (imageView.layoutParams as LinearLayout.LayoutParams).apply {
             width = lw; height = lw * 3 / 4
