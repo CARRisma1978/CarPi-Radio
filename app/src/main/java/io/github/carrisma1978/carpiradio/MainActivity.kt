@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.hardware.usb.UsbManager
@@ -48,6 +49,7 @@ class MainActivity : Activity() {
         private const val REQ_IMPORT = 2
         private val BTN = Color.rgb(40, 44, 52)
         private val AMBER = Color.rgb(255, 196, 0)
+        private val GRID_LINE = Color.rgb(64, 64, 64)     // 25% grey dividers between the bottom buttons
         private val DIM = Color.rgb(130, 140, 150)
         private val BG_DARK = Color.rgb(16, 18, 22)
         private const val MAX_NAME = 24   // longest preset name (DAB labels are 16)
@@ -887,37 +889,51 @@ class MainActivity : Activity() {
             if (b - t != ob - ot && b > t) main.post { topAreaChanged(b - t) }
         }
 
+        // Build 65: presets and the bottom row form one grid: no gaps, square buttons,
+        // 3 dp dividers in 25% grey (the grid's background showing between the buttons).
+        val grid = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(GRID_LINE)
+        }
+        fun gridRow(r: Int, height: Int) = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            isBaselineAligned = false
+            grid.addView(this, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(height))
+                .apply { if (r > 0) topMargin = dp(3) })
+        }
+        fun gridCell(row: LinearLayout, b: Button) {
+            b.background = ColorDrawable(BTN)
+            b.stateListAnimator = null                   // no shadow over the divider lines
+            b.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+                .apply { if (row.childCount > 0) leftMargin = dp(3) }
+            row.addView(b)
+        }
+
         // 12 presets, two rows of 6 (FM presets in FM, DAB presets in DAB)
         for (r in 0 until 2) {
-            val presetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; isBaselineAligned = false }
+            val presetRow = gridRow(r, 66)
             for (c in 0 until Presets.PAGE) {
                 val i = r * Presets.PAGE + c
                 val b = button("") { presetTapped(i) }.apply {
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
                     maxLines = 2
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
                     setPadding(dp(10), 0, dp(10), 0)     // build 58: text kept off the sides
-                    layoutParams = LinearLayout.LayoutParams(0, dp(62), 1f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }
                     setOnLongClickListener { presetSave(i); true }
                 }
                 presetButtons.add(b)
-                presetRow.addView(b)
+                gridCell(presetRow, b)
             }
-            root.addView(presetRow)
         }
 
-        val bottom = row(
+        val bottom = gridRow(2, 46)
+        listOf(
             button("Tune") { showTune(RadioEngine.dabStation != null || dabTuning != null) },
             button("List") { if (RadioEngine.dabStation != null || dabTuning != null) showDab() else showStationList() },
             button("Options") { showOptions() },
             button("Exit") { exitRadio() },
-        )
-        for (k in 0 until bottom.childCount) {
-            (bottom.getChildAt(k) as Button).layoutParams =
-                LinearLayout.LayoutParams(0, dp(42), 1f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }
-            (bottom.getChildAt(k) as Button).setPadding(0, 0, 0, 0)
-        }
-        root.addView(bottom)
+        ).forEach { it.setPadding(0, 0, 0, 0); gridCell(bottom, it) }
+        root.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            .apply { topMargin = dp(4) })
         refresh()
         return root
     }
@@ -1272,9 +1288,7 @@ class MainActivity : Activity() {
                 on = f == currentFreq() && f > 0
                 b.setTextColor(if (on) AMBER else if (f == 0) DIM else Color.WHITE)
             }
-            b.background = if (on) GradientDrawable().apply {
-                setColor(Color.rgb(90, 70, 0)); setStroke(dp(2), AMBER); cornerRadius = dp(10).toFloat()
-            } else rounded(BTN)
+            b.background = ColorDrawable(if (on) Color.rgb(90, 70, 0) else BTN)   // build 65: grid, fill only
         }
     }
 }
