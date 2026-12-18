@@ -72,7 +72,7 @@ radio text / DLS along the bottom (centred, or scrolling when it is too long), w
 | Control | Where | What it does |
 |---|---|---|
 | ⚙ Options | Top left | Background colour, full screen, force mono, volume levelling, detailed log, export / import settings, ⓘ About |
-| ⏻ Power | Top right | Radio off, dongle released, app closed |
+| Power button | Top right | Radio off, dongle released, app closed |
 | FM / DAB | Right | Switch band (DAB plays the last DAB station) |
 | TA | Right | Traffic announcements on / off |
 | Tune (dial) | Right | FM: scan, seek, ±0.1 MHz. DAB: scan, previous / next station, previous / next multiplex |
