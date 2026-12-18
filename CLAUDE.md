@@ -77,7 +77,7 @@ Mock-ups (HTML → PNG at 1024×600) went through 6 rounds; the user chose optio
 | Tune window (½ width) | FM: Scan FM band, ◀◀ Seek / Seek ▶▶, − 0.1 / + 0.1, Close. DAB: Scan DAB, ◀◀ Station / Station ▶▶ (DAB list order), ◀ / ▶ Multiplex (first station of the next ensemble), Close. Stays open while tuning; a scan closes it and its list follows |
 | DAB button | Plays the last DAB station played (pref `dabRecent`, written with every `lastDab`), else DAB preset 1 / first list entry; no stations → Tune window in DAB mode |
 | List | DAB list in DAB (Scan DAB and FM buttons removed from it), FM list in FM |
-| Options | TA switch removed; Allow traffic pop-up · Export settings · Import settings on one row (still `Download/radio.cfg`) |
+| Options | TA switch removed; Allow traffic pop-up · Export settings · Import settings on one row (file renamed `Download/CarPi-Radio.cfg` on 18 Dec 2026; Import still reads an old `radio.cfg`) |
 | Status line | `FM · Playing · Stereo · TP` / `DAB · Playing · <mode> · TP` (CPU, RDS ✓ and error counts dropped from the screen; still in the log) |
 Radio off: tapping a preset or FM / DAB starts it. **Build 51 tested 11 Dec** (taskbar showing, purple background): works, but FM text ran under the presets (96 sp), DAB status wrapped to 2 lines and was hidden, 2-line preset buttons (and the 2-line Options button) sat lower than 1-line ones (LinearLayout baseline alignment).
 **Build 53** (52 failed: `java.time` inside `android {}` in build.gradle.kts): same one-line text sizes on FM and DAB (name/frequency 48, ensemble/PS 28, signal 20, text 20, status 16 sp; long DAB names 40/32), DAB status shortened (`MP2 128 kbit/s`, `DAB+ HE-AAC v2 …`), `isBaselineAligned = false` on all rows. "Allow traffic pop-up" button removed: at start-up (and when TA is switched on) `ensureOverlay` runs `su -c appops set … SYSTEM_ALERT_WINDOW allow` (rooted: Magisk asks once), else a one-time explanation dialog opens the setting (pref `overlayAsked`). Options title has an ⓘ → **About** (version + build date via `BuildConfig.BUILD_DATE`, designed-for hardware, live dongle/tuner/driver, station and preset counts, source credits, GPL-3 / no warranty / repo). **Version is now 1.0 + build number** (build 53 = 1.053; user plans to publish on GitHub and maybe the Play Store, so no command-line steps for users). **Build 53 tested 11 Dec: "looks great"** (text fits with the taskbar showing; overlay permission was already allowed, so the root/prompt path did not run).
@@ -157,7 +157,7 @@ Test from the laptop: `adb shell input keyevent KEYCODE_MEDIA_NEXT / _PREVIOUS /
 | `RadioEngine.kt` | Singleton: opens the dongle (built-in driver), DSP thread (20 ms blocks), AudioTrack 48 kHz stereo, FM / DAB mode (`enterDab`, `switchDab`, `leaveDab`, DAB audio thread), state, tune / gain / rate, mute / duck / standby / TA flags, DAB announcements, live signal mark, the 30 s summary log (5 s with Detailed log) |
 | `RadioService.kt` | Foreground service, MediaSession (media keys / steering wheel: next/previous, fast-forward/rewind, record = FM↔DAB), notification, audio focus, TA standby and TA pop-up (FM and DAB), `ACTION_SHUTDOWN` save + stop |
 | `Scanner.kt` | FM scan + seek (see 3.5), DAB scan, `dabPlay` (gain, retries, back to the previous DAB station), `dabFailText` |
-| `Presets.kt` | SharedPreferences: 12 FM + 12 DAB presets with names, last FM / DAB station, station lists, signal marks, options; `radio.cfg` export/import |
+| `Presets.kt` | SharedPreferences: 12 FM + 12 DAB presets with names, last FM / DAB station, station lists, signal marks, options; `CarPi-Radio.cfg` export/import |
 | `MainActivity.kt` | Car layout (2.4b): station area, signal meter, FM / DAB / TA buttons, 12 presets (tap / long-press save + rename), Tune window, List, Options (background, full screen, mono, levelling, detailed log, export/import, ⓘ About), Exit (kills the process) |
 | `ScanGraphView.kt` | FM band graph in the scan / list dialog, tap to tune |
 | `SignalMeterView.kt` | Vertical 10-segment signal meter |
@@ -187,8 +187,8 @@ Test from the laptop: `adb shell input keyevent KEYCODE_MEDIA_NEXT / _PREVIOUS /
 - After scan: station list saved; if any presets exist, ask **"Replace presets?"** before filling the 12 strongest (sorted by frequency).
 - Log lines: `scan pass 1: floor=… N candidates: … latency … ms`, `scan <freq>: level=… stereo=… tp=… ps='…' -> kept/rejected`, `seek up/down from … : …`.
 
-### 3.6 radio.cfg
-Plain text, key=value (also `dab_presetN=`, `background=#RRGGBB`, `fullscreen=`, `levelling=`, `detailedlog=`), written to `Download/radio.cfg` via MediaStore (overwrites the app's own copy; MIME `application/octet-stream` so the `.cfg` name is kept; check this on the device). Import via the system file picker.
+### 3.6 CarPi-Radio.cfg (was radio.cfg until 18 Dec 2026)
+Plain text, key=value (also `dab_presetN=`, `background=#RRGGBB`, `fullscreen=`, `levelling=`, `detailedlog=`), written to `Download/CarPi-Radio.cfg` via MediaStore (overwrites the app's own copy; MIME `application/octet-stream` so the `.cfg` name is kept; check this on the device). Import via the system file picker.
 ```
 version=1
 last_frequency=104.0

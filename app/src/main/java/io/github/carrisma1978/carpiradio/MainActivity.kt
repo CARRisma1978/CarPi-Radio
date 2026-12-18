@@ -566,8 +566,8 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, dp(56), 1f).apply { setMargins(dp(5), dp(10), dp(5), dp(4)) }
         }
         box.addView(row(
-            small("Export settings") { exportCfg() },   // writes Download/radio.cfg
-            small("Import settings") { pickImport() },  // reads a radio.cfg
+            small("Export settings") { exportCfg() },   // writes Download/CarPi-Radio.cfg
+            small("Import settings") { pickImport() },  // reads a CarPi-Radio.cfg (or an old radio.cfg)
         ))
 
         val title = LinearLayout(this).apply {
@@ -727,7 +727,7 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Writes Download/radio.cfg (overwrites the copy this app saved before). */
+    /** Writes Download/CarPi-Radio.cfg (overwrites the copy this app saved before). */
     private fun exportCfg() {
         if (Build.VERSION.SDK_INT < 29) { Toast.makeText(this, "Needs Android 10 or later", Toast.LENGTH_SHORT).show(); return }
         try {
@@ -737,19 +737,19 @@ class MainActivity : Activity() {
             var uri: Uri? = null
             resolver.query(coll, arrayOf(MediaStore.Downloads._ID),
                 "${MediaStore.Downloads.DISPLAY_NAME}=? AND ${MediaStore.Downloads.RELATIVE_PATH}=?",
-                arrayOf("radio.cfg", Environment.DIRECTORY_DOWNLOADS + "/"), null)?.use { c ->
+                arrayOf("CarPi-Radio.cfg", Environment.DIRECTORY_DOWNLOADS + "/"), null)?.use { c ->
                 if (c.moveToFirst()) uri = Uri.withAppendedPath(coll, c.getLong(0).toString())
             }
             if (uri == null) {
                 uri = resolver.insert(coll, ContentValues().apply {
-                    put(MediaStore.Downloads.DISPLAY_NAME, "radio.cfg")
+                    put(MediaStore.Downloads.DISPLAY_NAME, "CarPi-Radio.cfg")
                     put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
                     put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
                 })
             }
             val u = uri ?: throw IllegalStateException("could not create the file")
             resolver.openOutputStream(u, "wt")!!.use { it.write(text.toByteArray(Charsets.UTF_8)) }
-            var name = "radio.cfg"
+            var name = "CarPi-Radio.cfg"
             resolver.query(u, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)?.use { c ->
                 if (c.moveToFirst()) name = c.getString(0)
             }

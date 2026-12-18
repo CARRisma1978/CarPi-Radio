@@ -162,7 +162,7 @@ class Presets(context: Context) {
         else stored.lastOrNull { it < current } ?: stored.last()
     }
 
-    // ------------------------------------------------------------------ radio.cfg
+    // ------------------------------------------------------------------ CarPi-Radio.cfg
 
     fun exportText(): String = buildString {
         append("# CarPi Radio settings - plain text, one setting per line.\n")
@@ -185,7 +185,7 @@ class Presets(context: Context) {
         for (i in 0 until COUNT) append("dab_preset${i + 1}=${dab(i)?.encode() ?: ""}\n")
     }
 
-    /** Applies a radio.cfg. Returns the number of settings read. */
+    /** Applies a CarPi-Radio.cfg (or an old radio.cfg). Returns the number of settings read. */
     fun importText(text: String): Int {
         var n = 0
         for (raw in text.lines()) {

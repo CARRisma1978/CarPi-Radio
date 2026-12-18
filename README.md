@@ -38,7 +38,7 @@ the DAB decoder are built into the app.
   the radio carries on with the same station next time
 - The power button closes the radio completely (nothing left running in the background);
   Home keeps it playing
-- Settings can be exported to and imported from `Download/radio.cfg` (plain text)
+- Settings can be exported to and imported from `Download/CarPi-Radio.cfg` (plain text)
 
 ## What you need
 
