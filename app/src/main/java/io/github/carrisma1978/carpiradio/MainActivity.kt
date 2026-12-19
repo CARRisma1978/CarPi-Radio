@@ -51,6 +51,7 @@ class MainActivity : Activity() {
         private const val REQ_IMPORT = 2
         private val BTN = Color.rgb(40, 44, 52)
         private val AMBER = Color.rgb(255, 196, 0)
+        private val NAVY = Color.rgb(11, 16, 32)        // the night logo's background (About)
         private val GRID_LINE = Color.rgb(64, 64, 64)     // 25% grey dividers between the bottom buttons
         private val DIM = Color.rgb(130, 140, 150)
         private val BG_DARK = Color.rgb(16, 18, 22)
@@ -608,9 +609,21 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(14) })
         fun body(t: String) = box.addView(label(16f, Color.rgb(220, 220, 220)).apply { text = t; setLineSpacing(0f, 1.15f) })
 
-        box.addView(label(34f, Color.WHITE).apply { text = "CarPi Radio"; typeface = Typeface.DEFAULT_BOLD })
-        body("Created by Adam Carr & Claude")
-        body("Version ${BuildConfig.VERSION_NAME}  ·  built ${BuildConfig.BUILD_DATE}")
+        // The night logo (see-through, 330 × 110 dp) with the name beside it, on the logo's navy.
+        box.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(ImageView(context).apply { setImageResource(R.drawable.carpi_logo) },
+                LinearLayout.LayoutParams(dp(330), dp(110)))
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(24), 0, 0, 0)
+                addView(label(34f, Color.WHITE).apply { text = "CarPi Radio"; typeface = Typeface.DEFAULT_BOLD })
+                addView(label(16f, Color.rgb(220, 220, 220)).apply { text = "Created by Adam Carr & Claude" })
+                addView(label(16f, Color.rgb(220, 220, 220)).apply {
+                    text = "Version ${BuildConfig.VERSION_NAME}  ·  built ${BuildConfig.BUILD_DATE}" })
+            })
+        })
 
         head("Designed for")
         body("Raspberry Pi 4 running LineageOS 24 (Android 17), 1024 × 600 touch screen\n" +
@@ -650,6 +663,7 @@ class MainActivity : Activity() {
             .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("Close", null)
             .create()
+        dlg.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(NAVY))
         dlg.show()
         dlg.window?.setLayout((resources.displayMetrics.widthPixels * 0.7).toInt(),
             (resources.displayMetrics.heightPixels * 0.9).toInt())
