@@ -25,8 +25,19 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Built-in SDR driver (build 48): Android offers CarPi Radio when the dongle is
-                 plugged in, and "Always" gives it lasting permission to use the dongle. -->
+        </activity>
+
+        <!-- Built-in SDR driver (build 48): Android offers CarPi Radio when the dongle is
+             plugged in, and "Always" gives it lasting permission to use the dongle. This
+             invisible activity takes the attach, so a dongle that reconnects by itself
+             doesn't open the radio (it is passed on only when CarPi Radio is already open). -->
+        <activity
+            android:name=".UsbAttachActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.NoDisplay"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity="">
             <intent-filter>
                 <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
             </intent-filter>

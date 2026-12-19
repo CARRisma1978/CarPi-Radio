@@ -45,6 +45,8 @@ class MainActivity : Activity() {
 
     companion object {
         const val EXTRA_AUTOSTART = "autostart"
+        /** True while CarPi Radio's screen exists (open or in the background), for UsbAttachActivity. */
+        @Volatile var alive = false; private set
         private const val REQ_NOTIF = 1
         private const val REQ_IMPORT = 2
         private val BTN = Color.rgb(40, 44, 52)
@@ -89,6 +91,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        alive = true
         presets = Presets(this)
         io.github.carrisma1978.carpiradio.dab.DabImages.init(java.io.File(filesDir, "logos"))
         io.github.carrisma1978.carpiradio.dab.DabNative.logStatus()
@@ -102,6 +105,11 @@ class MainActivity : Activity() {
         }
         if (!RadioEngine.isRunning) startRadio()
         ensureOverlay(false)
+    }
+
+    override fun onDestroy() {
+        alive = false
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
