@@ -58,7 +58,8 @@ Tested on a Raspberry Pi 4 with KonstaKANG LineageOS 24 (Android 17).
 2. Copy it to the device (USB stick, network share, …).
 3. Open the APK with a file manager and allow installing from that app when Android asks.
 4. Plug the dongle in and open CarPi Radio. Allow the USB device; tick **"Always open"**
-   so you are not asked again (plugging the dongle in then starts the radio).
+   so you are not asked again. Plugging the dongle in (or it reconnecting by itself) does
+   not open CarPi Radio; if CarPi Radio is already open, the radio restarts by itself.
 
 New builds install over old ones and keep your presets and settings. Press the **power
 button** in the radio before installing a new build.
