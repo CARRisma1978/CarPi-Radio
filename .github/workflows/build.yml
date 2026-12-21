@@ -8,6 +8,10 @@ on:
         description: "Publish this build as a GitHub release"
         type: boolean
         default: false
+      notes:
+        description: "What's new: one '- ' line per change (empty = list the commits since the last release)"
+        type: string
+        default: ""
 
 jobs:
   build:
@@ -16,6 +20,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # all tags, for the commit list in release notes
 
       # Build number = run number + 68: the repo was recreated after build 68, and
       # versionCode (100 + build) must keep rising so updates install over older builds.
@@ -45,9 +51,21 @@ jobs:
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.release }}
         env:
           GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ inputs.notes }}
         run: |
           VER="1.0${BUILD_NUMBER}"
           cp app/build/outputs/apk/debug/app-debug.apk "CarPi-Radio-${VER}.apk"
+          {
+            echo "FM and DAB/DAB+ radio for Android with an RTL-SDR dongle. Download the APK below and open it on the device to install (see the README for details)."
+            echo
+            echo "**What's new**"
+            if [ -n "$NOTES" ]; then
+              printf '%s\n' "$NOTES"
+            else
+              PREV=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)
+              git log --format='- %s' ${PREV:+$PREV..}HEAD | grep -v 'skip ci' || true
+            fi
+          } > notes.md
           gh release create "v${VER}" "CarPi-Radio-${VER}.apk" \
             --target "$GITHUB_SHA" --title "CarPi Radio ${VER}" \
-            --notes "FM and DAB/DAB+ radio for Android with an RTL-SDR dongle. Download the APK below and open it on the device to install (see the README for details)."
+            --notes-file notes.md
