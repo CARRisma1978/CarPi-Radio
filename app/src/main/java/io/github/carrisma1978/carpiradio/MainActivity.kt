@@ -32,7 +32,6 @@ import android.widget.Button
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
@@ -671,7 +670,7 @@ class MainActivity : Activity() {
 
     // ---------------------------------------------------------------- traffic pop-up permission
 
-    private fun overlayAllowed() = Build.VERSION.SDK_INT < 23 || android.provider.Settings.canDrawOverlays(this)
+    private fun overlayAllowed() = android.provider.Settings.canDrawOverlays(this)
 
     /**
      * The traffic pop-up needs "Display over other apps", which Android never grants on
@@ -1356,7 +1355,7 @@ class MainActivity : Activity() {
 
         for (i in presetButtons.indices) {
             val b = presetButtons[i]
-            var on = false
+            val on: Boolean
             if (dab != null) {
                 val p = presets.dab(i)
                 if (p == null) setPresetLabel(b, "DAB ${i + 1}", "") else setPresetLabel(b, null, p.name.trim())

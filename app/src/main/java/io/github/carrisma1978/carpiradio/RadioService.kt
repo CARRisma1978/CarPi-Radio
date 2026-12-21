@@ -380,7 +380,7 @@ class RadioService : Service() {
 
     private fun showTaPopup(station: String): Boolean {
         if (taPopup != null) return true
-        if (Build.VERSION.SDK_INT >= 23 && !android.provider.Settings.canDrawOverlays(this)) {
+        if (!android.provider.Settings.canDrawOverlays(this)) {
             Log.i(RadioEngine.TAG, "TA pop-up: no 'display over other apps' permission, using the notification")
             return false
         }
@@ -421,8 +421,7 @@ class RadioService : Service() {
         val lp = android.view.WindowManager.LayoutParams(
             width,
             android.view.WindowManager.LayoutParams.WRAP_CONTENT,
-            if (Build.VERSION.SDK_INT >= 26) android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-            else @Suppress("DEPRECATION") android.view.WindowManager.LayoutParams.TYPE_PHONE,
+            android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             android.graphics.PixelFormat.TRANSLUCENT).apply { gravity = android.view.Gravity.CENTER }
         return try {
