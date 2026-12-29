@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Opening screen: the launcher art, just small enough that Android's circle doesn't cut it.
+     Percentages, not dp: Android loads this at a higher density and would enlarge dp sizes. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/ic_launcher_fg"
+    android:inset="5%" />

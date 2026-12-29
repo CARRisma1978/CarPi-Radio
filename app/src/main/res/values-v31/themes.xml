@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Opaque window: the wallpaper showing through made the HDMI screen interfere
+         with DAB reception (10 Dec), so the app paints a solid background colour. -->
+    <style name="CarPiTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@android:color/black</item>
+        <!-- Android's opening screen: the icon on navy, without the launcher's circle -->
+        <item name="android:windowSplashScreenBackground">@color/icon_background</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_icon</item>
+    </style>
+</resources>
