@@ -22,3 +22,6 @@ captures/
 # Local notes, datasheets and logs (not kept on GitHub)
 docs/
 radio_log.txt
+
+# Project notes: kept on the laptop only
+CLAUDE.md
